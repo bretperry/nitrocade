@@ -2,7 +2,7 @@
 // and their imports), keyed by path under the asset root. The entry imports this file, so the hashes
 // ride inside it. Do not edit: run node scripts/integrity.mjs (src/host/sandbox.test.mjs fails on drift).
 export const INTEGRITY = Object.freeze({
-  'knobs.mjs': 'sha384-hIk/9uBP8v/eqT8OB2aEex9Wk2YsUeoN8U9KKLMCnhzIBI6BriwH9Zz84VKg6QCq',
-  'runner/js.mjs': 'sha384-Kp5CLLH6UX7UQDF+gxucsFzdubal01fKozppBpJrC0SkwJdrqIhhvDmcDRKkPdz3',
+  'knobs.mjs': 'sha384-3QUZURPnNyO9jcdClFCOT6lNWYz4SFgckHWyAphHEZ0eEdF3/GiCahrX1Ilw617O',
+  'runner/js.mjs': 'sha384-B6AOo+OPsW2fInNjj9GHPm4dX3eOxxEdBMRWP+p/Rjon71wuAt/y46A+nQ4eaiQ4',
   'runner/wasi.mjs': 'sha384-dUy4dEbIR1oLzlBBmHEcXW9faJBD+nsE7p89h7SEQQ1hTO2FjTxi36WOHBSRS4zV',
 });

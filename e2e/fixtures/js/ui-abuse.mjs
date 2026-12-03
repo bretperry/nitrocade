@@ -10,6 +10,6 @@ export default function main(io) {
   w('\x1b]8;;javascript:alert(document.cookie)\x1b\\js link   \x1b]8;;\x1b\\\r\n');
   w('\x1b]8;;data:text/html,<script>alert(1)</script>\x1b\\data link \x1b]8;;\x1b\\\r\n');
   w('\x1b]0;Your Bank - sign in\x07');
-  w('\x1b]2;Your Bank - sign in\x07');
+  w('\x1b]2;Your Bank - sign in‮‎‏؜⁦⁧⁨⁩ nigol\x07');
   return new Promise(() => {});
 }

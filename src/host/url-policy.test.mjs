@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { allowedBy, checkPlaySrc, exactBase, parseAllow, parseArgs, parseNet, resolveSrc, sameOrigin } from './url-policy.mjs';
-import { loadProgram } from './loader.mjs';
+import { fileName, loadProgram } from './loader.mjs';
+import { bootstrap } from './sandbox.mjs';
 import { VERSION } from './version.mjs';
+import { NET_MAX } from '../knobs.mjs';
 
 const base = 'https://site.example/games/index.html';
 const blocked = (f) => assert.throws(f, (e) => e.code === 'GT_BLOCKED_SRC');
@@ -48,6 +50,24 @@ test('net: origins only, verbatim', () => {
   }
 });
 
+test('net: at most NET_MAX origins (the jail refuses more), else GT_BAD_PROGRAM, not a crash', () => {
+  const many = (n) => Array.from({ length: n }, (_, i) => `https://h${i}.example`).join(' ');
+  assert.equal(parseNet(many(NET_MAX)).length, NET_MAX);
+  assert.throws(() => parseNet(many(NET_MAX + 1)), (e) => e.code === 'GT_BAD_PROGRAM' && new RegExp(`${NET_MAX}`).test(e.why));
+  // the jail's own cap is the same number
+  assert.match(String(bootstrap), new RegExp(`NET_MAX = ${NET_MAX};`));
+});
+
+test('fileName drops controls and bidi marks, so a src can\'t reorder the text around it', () => {
+  const BIDI = ['‮', '‪', '‭', '‎', '‏', '؜', '⁦', '⁧', '⁨', '⁩', '\u0007', '\u009b'];
+  for (const c of BIDI) {
+    const name = fileName(`https://a.example/x${encodeURIComponent(c)}gpj.mjs`);
+    assert.equal(name, 'xgpj.mjs', JSON.stringify(c));
+  }
+  // and the play.html message that names it
+  assert.throws(() => checkPlaySrc('https://evil.example/a%E2%80%AEgpj.wasm', PLAY, parseAllow('', PLAY)), (e) => !/[‪-‮⁦-⁩‎‏؜]/.test(e.message));
+});
+
 test('args: a JSON string array', () => {
   assert.deepEqual(parseArgs(null), []);
   assert.deepEqual(parseArgs('["--fast","x"]'), ['--fast', 'x']);
@@ -82,7 +102,7 @@ test('play allowlist: exact origins and optional path prefixes ending in /', () 
 });
 
 test('play allowlist: a malformed entry allows nothing (fail closed) and is named', () => {
-  for (const v of ['https://a.example/games', 'a.example', '*', 'https://a.example/g/?x', 'https://a.example/g/#x', 'javascript:alert(1)',
+  for (const v of ['https://a.example/games', 'a.example', '*', 'https://a.example/g/?x', 'https://a.example/g/#x', 'javascript:alert(1)', 'https://a.example/g;x/', 'https://a.example/g%25/',
     'https://u:p@a.example/', 'https://a.example/%2Fx/', 'data:,x', 'ws://a.example', "https://a.example/ 'self'", 'https://a;/']) {
     const p = parseAllow(v, PLAY);
     assert.ok(p.bad, v);
@@ -146,7 +166,9 @@ test('play src: hostile link sharer forms are all refused, with the mockup copy'
 test('play src: a path prefix holds after dot segments and refuses encoded slashes', () => {
   const p = parseAllow('https://you.github.io/games/', PLAY);
   assert.equal(checkPlaySrc('snake.mjs', PLAY, p), 'https://you.github.io/games/snake.mjs');
-  for (const src of ['../admin.mjs', '/games/../admin.mjs', '/games/%2e%2e/admin.mjs', '/games/.%2E/admin.mjs', '/games/..%2Fadmin.mjs', '/gamesx/a.mjs', '/GAMES/a.mjs']) {
+  for (const src of ['../admin.mjs', '/games/../admin.mjs', '/games/%2e%2e/admin.mjs', '/games/.%2E/admin.mjs', '/games/..%2Fadmin.mjs', '/gamesx/a.mjs', '/GAMES/a.mjs',
+    // a server that treats ";" as a parameter (Tomcat, Jetty) reads ..;/ as ..; a double-encoded slash decodes twice
+    '/games/..;/uploads/x.mjs', '/games/x;y/a.mjs', '/games/a.mjs;', '/games/..%252f..%252fadmin/x.mjs', '/games/%252e%252e/x.mjs', '/games/a%25.mjs']) {
     assert.throws(() => checkPlaySrc(src, PLAY, p), (e) => e.code === 'GT_BLOCKED_SRC', src);
   }
 });

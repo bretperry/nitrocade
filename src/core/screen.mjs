@@ -34,7 +34,8 @@ export const ATTR = {
 const PEN_MASK = 0x7ff; // style bits a pen may carry
 // Drops C0, DEL, C1, and bidi controls from a title (marks U+200E/F and U+061C, embeddings and
 // overrides U+202A-E, isolates U+2066-9), so it can't carry controls or reorder text around it.
-function cleanTitle(s) {
+// Exported for the host, which cleans file names and play.html's title the same way (Phase 6).
+export function cleanTitle(s) {
   let out = "";
   for (const ch of s) {
     const c = ch.codePointAt(0);

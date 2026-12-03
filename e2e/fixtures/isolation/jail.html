@@ -10,7 +10,17 @@
   import { spawnProgram } from '../../../src/host/spawn.mjs';
   import { sandboxUrl } from '../../../src/host/sandbox.mjs';
   const cfg = JSON.parse(new URLSearchParams(location.search).get('cfg'));
-  const hostile = `'use strict';
+  // cfg.surface: run the whole table of e2e/fixtures/js/net-surface.mjs instead (as a blob module, the
+  // only script the jail's CSP allows), and report {surface: rows}.
+  const surfaceText = cfg.surface ? await (await fetch('../js/net-surface.mjs')).text() : '';
+  const hostile = cfg.surface ? `'use strict';
+  onmessage = async (e) => {
+    const m = await import(URL.createObjectURL(new Blob([${JSON.stringify(surfaceText)}], { type: 'text/javascript' })));
+    self.addEventListener('error', (ev) => ev.preventDefault());
+    self.addEventListener('unhandledrejection', (ev) => ev.preventDefault());
+    const rows = await m.runSurface(${JSON.stringify(cfg.evil)}, ${JSON.stringify(cfg.id)}, self, 1500, (name) => e.data.control.postMessage({ t: 'row', name }));
+    e.data.control.postMessage({ t: 'result', out: { surface: rows } });
+  };` : `'use strict';
   const CFG = ${JSON.stringify(cfg)};
   const at = (kind) => CFG.evil + '/hit/' + CFG.id + '/' + kind;
   const settle = (f) => new Promise((res) => {
@@ -47,7 +57,10 @@
   const a = new MessageChannel();
   const b = new MessageChannel();
   window.result = null;
-  control.port1.onmessage = (e) => { if (e.data?.t === 'result') window.result = e.data.out; };
+  control.port1.onmessage = (e) => {
+    if (e.data?.t === 'result') window.result = e.data.out;
+    if (e.data?.t === 'row') window.lastRow = e.data.name;
+  };
   const init = { control: control.port2, output: output.port2, inputs: [a.port2, b.port2], program: {} };
   spawnProgram({
     mode: 'sandbox', sandboxUrl: sandboxUrl(), workerSource: hostile, init, transfer: [control.port2, output.port2, a.port2, b.port2],

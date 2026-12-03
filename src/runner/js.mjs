@@ -45,23 +45,39 @@ export class ExitSignal extends Error {
  * Globals removed before a program runs: they open connections or contexts CSP doesn't fully cover
  * (Firefox's worker EventSource ignores connect-src; ruling 2026-12-03), or reach other contexts or
  * storage. From a probe of dedicated blob workers in Chromium 131, Firefox 132, WebKit 18.2.
+ * Firefox 132's worker FontFace loads ignore font-src too (Phase 6 dynamite); `fonts` (the worker's
+ * FontFaceSet) is the other way to one. CSP doesn't cover WebRTC at all. `caches` stalls a Firefox
+ * 132 worker in the opaque origin, so its network use can't be measured there. The table-driven
+ * probe of the worker's whole network surface, per engine: e2e/fixtures/js/net-surface.mjs.
  */
 export const LOCKED_GLOBALS = [
   'EventSource', 'Worker', 'SharedWorker', 'WebTransport', 'WebSocketStream', 'BroadcastChannel',
-  'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemSyncURL',
+  'FontFace', 'FontFaceSet', 'fonts', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'caches',
+  'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemSyncURL', 'webkitResolveLocalFileSystemURL',
 ];
 
 /**
- * Removes LOCKED_GLOBALS from scope, and replaces close() (on the scope and its prototypes) with
- * onClose, so self.close() ends the run the runner's way instead of silently killing the worker.
- * Returns the names still reachable ([] when locked).
+ * Removes LOCKED_GLOBALS from scope and from every object on its prototype chain (an accessor such as
+ * `fonts` lives on WorkerGlobalScope.prototype, where its getter could still be called), and replaces
+ * close() (on the scope and its prototypes) with onClose, so self.close() ends the run the runner's
+ * way instead of silently killing the worker. Returns the names still reachable ([] when locked).
  */
 export function lockdown(scope, onClose = () => {}) {
+  const stuck = new Set(); // a prototype kept it: a getter there could still be called
   for (const name of LOCKED_GLOBALS) {
-    try {
-      delete scope[name];
-    } catch {
-      // fall through to the shadowing property
+    for (let o = scope; o; o = Object.getPrototypeOf(o)) {
+      if (o === Object.prototype || !Object.prototype.hasOwnProperty.call(o, name)) continue;
+      try {
+        delete o[name];
+      } catch {
+        // fall through to the shadowing property
+      }
+      if (!Object.prototype.hasOwnProperty.call(o, name)) continue;
+      try {
+        Object.defineProperty(o, name, { value: undefined, writable: false, configurable: false });
+      } catch {
+        if (o !== scope) stuck.add(name);
+      }
     }
     if (scope[name] !== undefined) {
       try {
@@ -84,7 +100,7 @@ export function lockdown(scope, onClose = () => {}) {
     }
   }
   if (typeof scope.close === 'function' && scope.close !== close) closeOk = false;
-  const left = LOCKED_GLOBALS.filter((name) => scope[name] !== undefined);
+  const left = LOCKED_GLOBALS.filter((name) => scope[name] !== undefined || stuck.has(name));
   if (!closeOk) left.push('close');
   if (!omitCredentials(scope)) left.push('credentialed fetch');
   return left;

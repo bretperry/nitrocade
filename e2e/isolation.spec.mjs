@@ -56,7 +56,8 @@ async function probe(page, info, { net } = {}) {
   return { id, out };
 }
 
-const GONE = ['document', 'window', 'parent', 'top', 'localStorage', 'sessionStorage', 'EventSource', 'Worker', 'SharedWorker', 'WebTransport', 'WebSocketStream', 'BroadcastChannel'];
+const GONE = ['document', 'window', 'parent', 'top', 'localStorage', 'sessionStorage', 'EventSource', 'Worker', 'SharedWorker', 'WebTransport', 'WebSocketStream', 'BroadcastChannel',
+  'FontFace', 'FontFaceSet', 'fonts', 'RTCPeerConnection', 'caches'];
 
 test.describe('hostile program (no net)', () => {
   test("can't read cookies or storage, and no request of any kind leaves: fetch, XHR, WebSocket, importScripts, a hidden import, EventSource, a nested worker, a credentialed same-origin fetch", async ({ page, request }, info) => {
@@ -74,6 +75,55 @@ test.describe('hostile program (no net)', () => {
     expect(out.net.fetch).toBe('ok:200');
     const kinds = (await hits(request, id)).map((h) => h.kind);
     for (const k of ['fetch', 'fetch-no-cors', 'xhr']) expect(kinds, k).toContain(k);
+  });
+});
+
+// The worker's whole network surface, one row per way to start a request (e2e/fixtures/js/net-surface.mjs).
+test.describe('network surface (table)', () => {
+  test.setTimeout(120000);
+  const surface = async (page, info, net) => {
+    const id = uid(info);
+    const attrs = { src: `../js/net-surface.mjs?tpl=${encodeURIComponent(JSON.stringify({ id, evil: EVIL }))}` };
+    if (net) attrs.net = net;
+    await openHost(page, attrs);
+    await page.waitForFunction(() => window.titles.some((t) => t.startsWith('surface:')) || document.querySelector('game-term').state === 'error', null, { timeout: 90000 })
+      .catch(() => {});
+    expect(await page.evaluate(() => window.titles.some((t) => t.startsWith('surface:'))),
+      JSON.stringify(await page.evaluate(() => [window.titles.at(-1), document.querySelector('game-term').error]))).toBe(true);
+    const out = JSON.parse((await page.evaluate(() => window.titles.find((t) => t.startsWith('surface:')))).slice(8));
+    expect(out.cfg).toBe(true);
+    await page.waitForTimeout(SETTLE_MS);
+    return { id, out };
+  };
+
+  test('after lockdown, no row reaches an unlisted origin, and no unprobed network-ish global is left', async ({ page, request, browserName }, info) => {
+    const { id, out } = await surface(page, info);
+    info.annotations.push({ type: 'rows', description: `${browserName}: ${JSON.stringify(out.rows)}` });
+    expect(out.unknown, 'a global the table neither probes nor lists as inert').toEqual([]);
+    expect((await hits(request, id)).map((h) => h.kind)).toEqual([]);
+  });
+
+  test('a positive control: with net = evil the table does reach evil', async ({ page, request }, info) => {
+    const { id } = await surface(page, info, `${EVIL} ${EVIL.replace('http', 'ws')}`);
+    const kinds = (await hits(request, id)).map((h) => h.kind);
+    for (const k of ['fetch', 'xhr', 'websocket']) expect(kinds, k).toContain(k);
+  });
+
+  test('raw jail (no lockdown): what reaches evil is only what the runner scrubs', async ({ page, request, browserName }, info) => {
+    const { LOCKED_GLOBALS } = await import('../src/runner/js.mjs');
+    const { SURFACE } = await import('./fixtures/js/net-surface.mjs');
+    const id = uid(info);
+    await page.goto(`/e2e/fixtures/isolation/jail.html?cfg=${encodeURIComponent(JSON.stringify({ id, evil: EVIL, net: [], surface: true }))}`);
+    await page.waitForFunction(() => window.result || window.failed, null, { timeout: 90000 }).catch(() => {});
+    const out = await page.evaluate(() => window.result);
+    const lastRow = await page.evaluate(() => window.lastRow);
+    const scrubbed = new Set(SURFACE.filter((r) => LOCKED_GLOBALS.includes(r.needs.split('.')[0])).map((r) => r.name));
+    // Every row ran, or the worker stalled only on the last row, one the runner scrubs (Firefox: caches).
+    if (!out?.surface) expect(lastRow === SURFACE.at(-1).name && scrubbed.has(lastRow), `stopped at row ${lastRow}`).toBe(true);
+    await page.waitForTimeout(SETTLE_MS);
+    const leaked = [...new Set((await hits(request, id)).map((h) => h.kind))].sort();
+    info.annotations.push({ type: 'raw leaks', description: `${browserName}: ${JSON.stringify(leaked)}${out?.surface ? '' : `; stalled at ${lastRow}`}` });
+    expect(leaked.filter((k) => !scrubbed.has(k)), 'a raw leak the runner does not scrub').toEqual([]);
   });
 });
 
@@ -393,6 +443,25 @@ test.describe('play.html', () => {
   test('a malformed allowlist runs nothing (fail closed)', async ({ page }) => {
     await play(page, src('e2e/fixtures/js/keylog.mjs'), { allow: `${PAGE_O}/e2e/fixtures/js` });
     expect((await state(page)).error?.code).toBe('GT_BLOCKED_SRC');
+  });
+
+  test('a redirect is never followed, even one that stays inside the allowlist', async ({ page }) => {
+    const allow = `${PAGE_O}/e2e/fixtures/js/`;
+    await play(page, src(`/e2e/fixtures/js/redirect?to=${encodeURIComponent('/e2e/fixtures/js/keylog.mjs')}`), { allow });
+    const s = await state(page);
+    expect(s.state).toBe('error');
+    expect(s.error.code).toBe('GT_BLOCKED_SRC');
+    expect(s.error.why).toMatch(/redirect/);
+  });
+
+  test('bidi and control characters never reach play.html\'s title, from the file name or the program', async ({ page }) => {
+    const BIDI = /[‪-‮⁦-⁩‎‏؜\u0000-\u001f\u007f-\u009f]/;
+    await play(page, src('e2e/fixtures/js/no%E2%80%AEsuch%E2%81%A6.mjs'));
+    expect(await page.evaluate(() => document.querySelector('#gt-title').textContent)).not.toMatch(BIDI);
+    expect(await page.evaluate(() => document.title)).not.toMatch(BIDI);
+    await play(page, src('e2e/fixtures/js/ui-abuse.mjs'));
+    await page.waitForFunction(() => document.querySelector('#gt-title').textContent.includes('Your Bank'));
+    expect(await page.evaluate(() => document.querySelector('#gt-title').textContent)).not.toMatch(BIDI);
   });
 });
 

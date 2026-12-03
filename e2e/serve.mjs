@@ -57,7 +57,7 @@ function handler(p) {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(cdn));
       return;
     }
-    if (url.pathname === '/redirect') {
+    if (url.pathname === '/redirect' || url.pathname.endsWith('/redirect')) {
       res.writeHead(302, { location: url.searchParams.get('to') ?? '/', 'cache-control': 'no-store' }).end();
       return;
     }

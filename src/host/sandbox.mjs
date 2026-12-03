@@ -5,6 +5,11 @@
 //   assetBase    where the entry's chunks, workers, and sandbox.html live: beside the entry, at the exact
 //                version baked into it (a `@1` range is pinned, so one page never mixes versions)
 //   chunkIntegrity  the SRI hash baked into the entry (integrity.mjs) for a chunk URL, or null
+// Known limit until Phase 8a: the hash covers only the runner's text fetch (what the jail runs).
+// runner/js.mjs and knobs.mjs also load, unverified, through the entry's own module graph (element.mjs
+// imports workerSource from runner/js.mjs), so a CDN or a MITM that serves different bytes per request
+// type could change that copy; and the term worker is still a module URL. Phase 8a builds the runner
+// and the worker into one hashed artifact inside the entry.
 
 import { INTEGRITY } from './integrity.mjs';
 import { exactBase } from './url-policy.mjs';

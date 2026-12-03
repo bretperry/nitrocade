@@ -245,6 +245,18 @@ test('lockdown removes the locked globals, routes close() on the scope and its p
   assert.deepEqual(lockdown(stuck), ['Worker']);
 });
 
+test('lockdown removes a locked name from the whole prototype chain (an accessor like fonts), and reports one a prototype keeps', () => {
+  const proto = {};
+  Object.defineProperty(proto, 'fonts', { get: () => 'font set', configurable: true });
+  const scope = Object.assign(Object.create(proto), { FontFace() {}, FontFaceSet() {}, RTCPeerConnection() {}, Request });
+  assert.deepEqual(lockdown(scope), []);
+  for (const n of ['fonts', 'FontFace', 'FontFaceSet', 'RTCPeerConnection']) assert.equal(scope[n], undefined, n);
+  assert.equal(Object.getOwnPropertyDescriptor(proto, 'fonts')?.get, undefined);
+  const hard = {};
+  Object.defineProperty(hard, 'fonts', { get: () => 'font set', configurable: false });
+  assert.deepEqual(lockdown(Object.assign(Object.create(hard), { Request })), ['fonts']);
+});
+
 test('omitCredentials: fetch and XHR never send credentials, however asked; fetch without Request fails closed', () => {
   const seen = [];
   const proto = { fetch: (r) => seen.push(['proto', r.credentials]) };

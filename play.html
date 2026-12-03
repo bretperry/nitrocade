@@ -32,6 +32,7 @@
   import { SRC_POLICY } from './src/host/element.mjs';
   import { allowedBy, checkPlaySrc, parseAllow } from './src/host/url-policy.mjs';
   import { fileName } from './src/host/loader.mjs';
+  import { cleanTitle } from './src/core/screen.mjs';
 
   const TITLE_MAX = 80;
   const policy = parseAllow(document.querySelector('meta[name="nitrocade-allow"]')?.content ?? '', location.href);
@@ -62,7 +63,7 @@
     if (src) el.setAttribute('src', src);
     if (name) el.setAttribute('title', name);
     el.addEventListener('gt-title', (e) => {
-      const t = String(e.detail.title ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').trim();
+      const t = cleanTitle(String(e.detail.title ?? '')).trim();
       title.textContent = t ? `${name} · ${label(t)}` : name;
     });
     box.append(el);

@@ -9,6 +9,7 @@
 // other). The lexer skips strings, template literals, regex literals, and comments.
 
 import { LOAD_MAX_BYTES, LOAD_MAX_DEPTH, LOAD_MAX_MODULES, LOAD_MAX_PARALLEL } from '../knobs.mjs';
+import { cleanTitle } from '../core/screen.mjs';
 
 const decoder = new TextDecoder();
 const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
@@ -19,14 +20,25 @@ export function gtError(code, message, why, fix) {
   return Object.assign(new Error(message), { name: 'GtError', code, why, fix });
 }
 
-/** Last path segment of a URL, for messages ("snake.mjs"). */
+/**
+ * Last path segment of a URL, for messages ("snake.mjs"), with controls and bidi marks dropped
+ * (cleanTitle's set), so a crafted src can't reorder the text it is shown in.
+ */
 export function fileName(url) {
+  let name;
   try {
     const path = new URL(url).pathname;
-    return decodeURIComponent(path.slice(path.lastIndexOf('/') + 1)) || new URL(url).host;
+    const seg = path.slice(path.lastIndexOf('/') + 1);
+    try {
+      name = decodeURIComponent(seg);
+    } catch {
+      name = seg;
+    }
+    name = cleanTitle(name) || new URL(url).host;
   } catch {
-    return String(url);
+    name = String(url);
   }
+  return cleanTitle(name);
 }
 
 /**

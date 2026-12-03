@@ -4,6 +4,7 @@
 //   parseAllow, allowedBy, checkPlaySrc   play.html's allowlist: exact origins, optional path prefix
 //   exactBase    the entry's base URL with a version range pinned to the baked version
 
+import { NET_MAX } from '../knobs.mjs';
 import { fileName, gtError } from './loader.mjs';
 
 /**
@@ -52,6 +53,10 @@ export const NET_ORIGIN = new RegExp(`^(?:https?|wss?)://(?:${LABEL}(?:\\.${LABE
 export function parseNet(value) {
   if (value === null || value === undefined) return [];
   const tokens = String(value).split(/[\t\n\f\r ]+/).filter(Boolean);
+  if (tokens.length > NET_MAX) {
+    throw gtError('GT_BAD_PROGRAM', "Couldn't read the net attribute", `net lists ${tokens.length} origins; at most ${NET_MAX} are allowed.`,
+      `list at most ${NET_MAX} origins in net.`);
+  }
   for (const token of tokens) {
     let ok = false;
     try {
@@ -85,7 +90,9 @@ export function parseArgs(value) {
 
 // ---- play.html ----------------------------------------------------------------------------------
 
-const ENCODED_SLASH = /%2f|%5c/i;
+// Path text a server may read differently from the URL parser: an encoded slash or backslash, a
+// double encoding (%25…, decoded twice), and ";" (path parameters: Tomcat and Jetty read "..;/" as "../").
+const UNSAFE_PATH = /%2f|%5c|%25|;/i;
 
 /**
  * play.html's allowlist from its <meta name="nitrocade-allow"> value: space-separated http(s) origins,
@@ -105,7 +112,7 @@ export function parseAllow(value, pageUrl) {
       const prefix = token.slice(origin.length) || '/';
       if ((u.protocol === 'http:' || u.protocol === 'https:') && NET_ORIGIN.test(origin) && u.origin === origin && !u.username && !u.password
         && !u.search && !u.hash && !token.includes('?') && !token.includes('#') && prefix.startsWith('/') && prefix.endsWith('/')
-        && u.pathname === prefix && !ENCODED_SLASH.test(prefix)) {
+        && u.pathname === prefix && !UNSAFE_PATH.test(prefix)) {
         entry = { origin, prefix };
       }
     } catch {
@@ -119,7 +126,7 @@ export function parseAllow(value, pageUrl) {
 
 /**
  * True when url is on the allowlist: http(s), no user or password, an exact origin match, the path
- * under the entry's prefix after dot segments resolve, and no encoded slash or backslash in the path
+ * under the entry's prefix after dot segments resolve, and nothing in UNSAFE_PATH in the path
  * (a server that decodes %2F would walk out of the prefix).
  */
 export function allowedBy(policy, url) {
@@ -129,7 +136,7 @@ export function allowedBy(policy, url) {
   } catch {
     return false;
   }
-  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || ENCODED_SLASH.test(u.pathname)) return false;
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || UNSAFE_PATH.test(u.pathname)) return false;
   return policy.entries.some((e) => e.origin === u.origin && u.pathname.startsWith(e.prefix));
 }
 
