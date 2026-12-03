@@ -1,0 +1,42 @@
+name: Publish
+
+# npm trusted publishing (OIDC): no npm token and no secret anywhere. The job proves who it is to npm with
+# GitHub's short-lived identity token (id-token: write); npm checks it against the trusted publisher set on
+# the package (repo bretperry/nitrocade, workflow publish.yml, environment npm) and signs a provenance
+# statement. Only a version tag on a commit that is on main publishes (docs/plans/game-term.md → Abuse).
+# The repo is public, so a hosted runner is right; fork PRs never reach this workflow (tags only).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag matches package.json and sits on main
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} is not v${version}"; exit 1; }
+          git fetch origin main
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || { echo "${GITHUB_SHA} is not on main"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global "npm@>=11.5.1 <12"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: node scripts/build.mjs
+      - run: node scripts/release-check.mjs
+      - run: npm publish --provenance --access public

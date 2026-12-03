@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>unpkg fixture</title>
+<!-- The README's embed snippet, loaded from unpkg at the version range in ?pkg=<name>@<range> (e2e/unpkg.spec.mjs).
+     window.done = the element's state once it has settled. -->
+<div id="mount"></div>
+<script type="module">
+  const pkg = new URLSearchParams(location.search).get('pkg');
+  await import(`https://unpkg.com/${pkg}/dist/game-term.js`);
+  const el = document.createElement('game-term');
+  el.setAttribute('src', '/demos/snake.web.mjs');
+  el.setAttribute('autoplay', 'now');
+  el.setAttribute('cols', '80');
+  el.setAttribute('rows', '24');
+  document.querySelector('#mount').append(el);
+  const t0 = Date.now();
+  const poll = () => {
+    if (['running', 'error', 'exited'].includes(el.state) || Date.now() - t0 > 40000) window.done = { state: el.state, error: el.error };
+    else setTimeout(poll, 100);
+  };
+  poll();
+</script>

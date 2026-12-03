@@ -248,7 +248,7 @@ export function channel(init) {
       out.flush();
       err.flush();
     },
-    started: () => toHost({ t: 'started' }),
+    started: (mode) => toHost(mode ? { t: 'started', mode } : { t: 'started' }),
     exit: (code) => finish({ t: 'exit', code }),
     crash: (error) => finish({ t: 'crash', error }),
     fail: (code, why, fix) => finish({ t: 'error', code, why, fix }),

@@ -27,7 +27,7 @@ export default defineConfig({
   use: { baseURL: `http://127.0.0.1:${port}` },
   projects,
   webServer: {
-    command: `node e2e/serve.mjs ${port}`,
+    command: process.env.E2E_DIST ? `node scripts/build.mjs && node e2e/serve.mjs ${port}` : `node e2e/serve.mjs ${port}`,
     url: `http://127.0.0.1:${port}/package.json`,
     reuseExistingServer: false,
   },

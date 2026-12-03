@@ -411,7 +411,7 @@ export async function run(scope, init) {
     else ch.crash(describeError(err));
   };
 
-  ch.started();
+  ch.started(mode);
   try {
     if (mode === 'reactor') {
       instance.exports._initialize?.();

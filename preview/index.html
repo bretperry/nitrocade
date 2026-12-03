@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nitrocade preview</title>
+<!-- The preview the owner approves before lapidary (docs/plans/game-term.md → Phase 8a). Everything here loads from
+     dist/, the built package: the element from dist/game-term.js, the demos through dist/play.html#src=. Serve it
+     with `node scripts/preview.mjs`, which builds dist/ first. Local only; nothing leaves the machine. -->
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --ink: #1b1b1f; --muted: #6a6a72; --rule: #d8d8d2; --accent: #2f5fa7; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #121318; --ink: #ececf1; --muted: #9a9aa6; --rule: #2c2d35; --accent: #8fb8e8; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  h2 { margin: 2.2rem 0 .2rem; font-size: 1.15rem; }
+  p { margin: .3rem 0 .8rem; }
+  .muted { color: var(--muted); }
+  a { color: var(--accent); }
+  code { font: .92em ui-monospace, Menlo, monospace; }
+  game-term { width: 100%; }
+  iframe { width: 100%; height: 640px; border: 1px solid var(--rule); border-radius: 8px; background: #0d0f14; }
+  .row { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+  @media (max-width: 600px) { iframe { height: 520px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>nitrocade preview</h1>
+  <p class="muted">Built from <code>dist/</code>. Click a game to start it; click it again to give it the keys. Hold Esc for 0.8 s to leave it. Add <code>?gt-debug</code> to the page address for the timing overlay.</p>
+  <p class="muted" id="ver"></p>
+
+  <h2>The element, embedded</h2>
+  <p class="muted">Two lines of HTML, as the README shows them: <code>&lt;game-term src="…" cols="80" rows="24"&gt;</code>. Snake, a cli-kit app.</p>
+  <game-term src="../demos/snake.web.mjs" cols="80" rows="24" title="snake"></game-term>
+
+  <h2>The element, a WASI program</h2>
+  <p class="muted">Plasma, a Rust WASI reactor drawing half-block pixels at 60 fps. q quits.</p>
+  <game-term src="../demos/plasma.wasm" cols="80" rows="24" title="plasma"></game-term>
+
+  <h2>The three demos from <code>play.html#src=</code></h2>
+  <p class="muted">The link form: one page, one game, always sandboxed with no network.</p>
+
+  <div class="row"><h3 style="margin:.8rem 0 .2rem;font-size:1rem">snake</h3><a href="../dist/play.html#src=%2Fdemos%2Fsnake.web.mjs" target="_blank" rel="noopener">open in a tab</a></div>
+  <iframe title="snake in play.html" src="../dist/play.html#src=%2Fdemos%2Fsnake.web.mjs" loading="lazy"></iframe>
+
+  <div class="row"><h3 style="margin:1.4rem 0 .2rem;font-size:1rem">plasma</h3><a href="../dist/play.html#src=%2Fdemos%2Fplasma.wasm" target="_blank" rel="noopener">open in a tab</a></div>
+  <iframe title="plasma in play.html" src="../dist/play.html#src=%2Fdemos%2Fplasma.wasm" loading="lazy"></iframe>
+
+  <div class="row"><h3 style="margin:1.4rem 0 .2rem;font-size:1rem">latency probe</h3><a href="../dist/play.html?gt-debug#src=%2Fdemos%2Flatency-probe.mjs" target="_blank" rel="noopener">open in a tab, with the timing overlay</a></div>
+  <p class="muted">Every key you press is echoed with a sequence number and a time. q quits.</p>
+  <iframe title="latency probe in play.html" src="../dist/play.html#src=%2Fdemos%2Flatency-probe.mjs" loading="lazy"></iframe>
+</main>
+<script type="module">
+  import { GameTerm } from '../dist/game-term.js';
+  document.querySelector('#ver').textContent = `${customElements.get('game-term') === GameTerm ? 'dist/game-term.js loaded' : 'entry did not define the element'} · open the console for errors`;
+</script>
+</body>
+</html>

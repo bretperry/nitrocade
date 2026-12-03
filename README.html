@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nitrocade</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --ink: #23221f; --muted: #6b6860; --accent: #3a6ea5; --code-bg: #f1eee7; --rule: #e4e0d6;
+    --paper: #f3efdc; --paper-line: #d9d2ae; --paper-ink: #2c2a1e; --paper-accent: #8a4b14; --paper-edge: #8c8660;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #17181a; --ink: #e8e6e0; --muted: #9a978e; --accent: #8fb8e8; --code-bg: #232427; --rule: #2d2f33;
+      --paper: #26261b; --paper-line: #3a3a28; --paper-ink: #e6e3c6; --paper-accent: #e0a96a; --paper-edge: #6f6b4a;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #17181a; --ink: #e8e6e0; --muted: #9a978e; --accent: #8fb8e8; --code-bg: #232427; --rule: #2d2f33;
+    --paper: #26261b; --paper-line: #3a3a28; --paper-ink: #e6e3c6; --paper-accent: #e0a96a; --paper-edge: #6f6b4a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 18px/1.65 Georgia, "Iowan Old Style", serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 4rem 16px; }
+  h1 { font-size: 2.6rem; line-height: 1.1; margin: 0 0 .4rem; }
+  h2 { font-size: 1.5rem; margin: 3rem 0 .6rem; }
+  .tagline { color: var(--muted); font-size: 1.2rem; margin: 0 0 2rem; }
+  a { color: var(--accent); }
+  pre { position: relative; background: var(--code-bg); border-radius: 8px; padding: 1rem; overflow-x: auto; font: 15px/1.5 ui-monospace, Menlo, monospace; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .92em; }
+  .says { color: var(--muted); font-size: .95rem; margin-top: -.4rem; }
+  .copy { position: absolute; top: 6px; right: 6px; font: 12px system-ui; padding: 2px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); color: var(--muted); cursor: pointer; }
+
+  /* Section 2: utility paper */
+  .lab { margin: 4rem 0 2rem; position: relative; border: 1.5px solid var(--paper-edge); border-radius: 4px; color: var(--paper-ink);
+    background-color: var(--paper);
+    background-image: linear-gradient(var(--paper-line) 1px, transparent 1px), linear-gradient(90deg, var(--paper-line) 1px, transparent 1px);
+    background-size: 24px 24px; font: 15px/1.6 ui-monospace, Menlo, monospace; box-shadow: 4px 4px 0 var(--paper-edge); }
+  .lab > summary { cursor: pointer; padding: 1rem 1.2rem; list-style: none; background: var(--paper); border-bottom: 1.5px dashed var(--paper-edge); }
+  .lab > summary::-webkit-details-marker { display: none; }
+  .lab .tab { font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--paper-accent); }
+  .lab .skip { display: block; font-size: 13px; opacity: .8; }
+  .lab .body { padding: 1rem 1.2rem 1.4rem; background: color-mix(in srgb, var(--paper) 88%, transparent); }
+  .lab h3 { margin: 1.6rem 0 .4rem; color: var(--paper-accent); text-transform: uppercase; font-size: 14px; letter-spacing: .06em; }
+  .lab .scroll { overflow-x: auto; }
+  .lab table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  .lab th, .lab td { border: 1px solid var(--paper-edge); padding: 4px 8px; text-align: left; }
+  .lab .warn { border-left: 4px solid var(--paper-accent); padding: .3rem .8rem; margin: .8rem 0; }
+  .lab pre { background: transparent; border: 1px solid var(--paper-edge); border-radius: 2px; }
+  .copy { user-select: none; -webkit-user-select: none; }
+
+  /* Aside: plan B, edge case, exegesis. Inset, quiet, collapsed, clearly not for everyone. */
+  .aside { margin: 1.6rem 0 1.6rem 1.2rem; border-left: 2px solid var(--rule); padding-left: 1rem; color: var(--muted); font-size: 16px; line-height: 1.55; }
+  .aside > summary { cursor: pointer; list-style: none; font: 600 12px/1.4 system-ui, sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+  .aside > summary::-webkit-details-marker { display: none; }
+  .aside > summary::before { content: "+ "; }
+  .aside[open] > summary::before { content: "– "; }
+  .aside .why { font-weight: 400; text-transform: none; letter-spacing: 0; opacity: .85; }
+  .aside pre { background: transparent; border: 1px dashed var(--rule); font-size: 14px; }
+  .aside[open] > summary { margin-bottom: .6rem; }
+  footer { color: var(--muted); font-size: .9rem; border-top: 1px solid var(--rule); padding-top: 1rem; margin-top: 3rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>nitrocade</h1>
+  <p class="tagline">Play terminal games in a web page. No server, no install for the player.</p>
+
+  <h2>What it is</h2>
+  <p>nitrocade adds one HTML tag, <code>&lt;game-term&gt;</code>. Point its <code>src</code> at a JavaScript or WebAssembly program and it runs that program in a small terminal built for games: key presses and releases, a gamepad, 60 frames a second, and a sandbox so the game cannot touch your page. Programs written with <a href="https://github.com/bretperry/cli-kit">cli-kit</a> run as they are. Programs compiled to WASI (the standard WebAssembly system interface) run too.</p>
+
+  <h2>Why you would want it</h2>
+  <p>You wrote a terminal game or demo, and you want people to play it from a link. With nitrocade they click once. Everything runs in their browser, so you host static files and nothing else.</p>
+
+  <h2>Install</h2>
+  <p>Add the script and the tag. That is the whole setup.</p>
+  <pre><code>&lt;script type="module" src="https://unpkg.com/nitrocade@1/dist/game-term.js"&gt;&lt;/script&gt;
+&lt;game-term src="snake.mjs" cols="80" rows="24"&gt;&lt;/game-term&gt;</code></pre>
+  <p class="says">Shows a poster with a play button. Click it and the game starts.</p>
+  <p>To start the download early, add a preload line to the page's <code>&lt;head&gt;</code>:</p>
+  <pre><code>&lt;link rel="modulepreload" href="https://unpkg.com/nitrocade@1/dist/game-term.js"&gt;</code></pre>
+  <p class="says">The browser fetches the script while it reads the rest of the page, so the game starts sooner.</p>
+  <details class="aside">
+    <summary>Plan B: use npm and a bundler <span class="why">· only if you build your site with Vite, esbuild, webpack or similar</span></summary>
+    <pre><code>npm install nitrocade</code></pre>
+    <p>Then <code>import "nitrocade"</code>. The element looks for its helper files beside the script it came from, so a bundler must copy them next to the bundle: copy <code>sandbox.html</code>, <code>term-worker.js</code>, <code>knobs.mjs</code> and the <code>runner/</code> folder from <code>node_modules/nitrocade/dist/</code> beside the bundle. If one is missing, the game shows a "Couldn't start the game" card.</p>
+  </details>
+  <details class="aside">
+    <summary>Plan B: host the files yourself <span class="why">· only if you cannot use unpkg</span></summary>
+    <p>Copy the whole <code>dist/</code> folder to your site and point the script at <code>dist/game-term.js</code>. Serve <code>sandbox.html</code> as <code>text/html</code>.</p>
+  </details>
+
+  <h2>Your first game</h2>
+  <p>A game written with cli-kit needs a three-line entry file that hands the browser's terminal to your app:</p>
+  <pre><code>// snake.web.mjs
+import { main } from "./snake.mjs";
+export default (io, args) =&gt; main(io, args);</code></pre>
+  <p class="says">Use <code>src="snake.web.mjs"</code> in the tag. Your game's own imports (<code>./snake.mjs</code> and what it imports) load by themselves.</p>
+  <p>A WebAssembly game is one file:</p>
+  <pre><code>&lt;game-term src="plasma.wasm" cols="80" rows="24"&gt;&lt;/game-term&gt;</code></pre>
+  <p class="says">Plays the plasma demo, a Rust program drawing coloured half-blocks at 60 frames a second. Press q to quit.</p>
+  <p>Inside the game, every key goes to the game, Tab included. To leave it, hold Esc for 0.8 seconds; focus moves to the toolbar, and Tab continues through your page.</p>
+
+  <h2>Share a game from a link</h2>
+  <p><code>play.html</code> plays one game from the address, so you can link to it:</p>
+  <pre><code>https://your-site.example/play.html#src=https://your-site.example/games/snake.web.mjs</code></pre>
+  <p class="says">Opens the game full width. It only runs games from its own site unless you list other sites in the page's <code>nitrocade-allow</code> tag.</p>
+
+  <h2>The settings people change</h2>
+  <pre><code>&lt;game-term src="game.mjs" cols="100" rows="30" theme="crt" autoplay="visible" title="My game"&gt;&lt;/game-term&gt;</code></pre>
+  <p class="says">A 100 by 30 grid with a green-phosphor look, starting when scrolled into view.</p>
+  <ul>
+    <li><code>cols</code>, <code>rows</code>: a fixed grid, scaled to fit the box. Leave both out and the grid fills the box.</li>
+    <li><code>autoplay</code>: <code>click</code> (the default), <code>visible</code> or <code>now</code>.</li>
+    <li><code>theme</code>: <code>crisp</code> (the default) or <code>crt</code>.</li>
+    <li><code>args</code>: a JSON list of strings, given to the program: <code>args='["--easy"]'</code>.</li>
+  </ul>
+  <details class="aside">
+    <summary>Network access for multiplayer games <span class="why">· only if your game talks to a server</span></summary>
+    <p>A game has no network access by default. List the servers it may reach in <code>net</code>:</p>
+    <pre><code>&lt;game-term src="chess.mjs" net="https://api.example wss://play.example"&gt;&lt;/game-term&gt;</code></pre>
+    <p><strong>Warning:</strong> a <code>ws:</code> or <code>wss:</code> origin listed in <code>net</code> gets the visitor's cookies for that server on the WebSocket handshake in Firefox and WebKit. The page cannot leave them out. List only servers you control.</p>
+  </details>
+  <details class="aside">
+    <summary><code>trusted</code>: run a game with your page's powers <span class="why">· only if you wrote both the game and the page</span></summary>
+    <p>Games run in a sandbox. Setting <code>el.trusted = true</code> from your own script lifts it for a game on your own origin, so the game can use your page's cookies, storage and requests.</p>
+    <p><strong>Warning:</strong> a trusted game has full page powers, never on a user-supplied src. It cannot be set from HTML, on purpose: markup injected into your page cannot turn it on.</p>
+  </details>
+
+  <h2>When something goes wrong</h2>
+  <p>The game shows a card with what happened and what to do. The two you will meet first:</p>
+  <ul>
+    <li><strong><code>GT_CORS</code></strong>: the game file is on another site that does not allow yours. Put the file beside your page, or serve it with <code>Access-Control-Allow-Origin</code>.</li>
+    <li><strong><code>GT_BAD_PROGRAM</code></strong>: the game imports a package by name or by full URL. Bundle it into one file: <code>esbuild --bundle snake.web.mjs --format=esm --outfile=snake.bundle.mjs</code>.</li>
+  </ul>
+
+  <h2>Update and remove</h2>
+  <p><code>@1</code> follows every 1.x release, so your page gets fixes without changes. To freeze a version, name it: <code>nitrocade@1.0.0</code>. To remove nitrocade, delete the script tag; the <code>&lt;game-term&gt;</code> tag then does nothing.</p>
+  <details class="aside">
+    <summary>Pin a version and check it <span class="why">· only if you want the browser to verify the file</span></summary>
+    <pre><code>curl -s https://unpkg.com/nitrocade@1.0.0/dist/game-term.js | openssl dgst -sha384 -binary | openssl base64 -A</code></pre>
+    <p>Put the output in the tag as <code>integrity="sha384-…"</code> with <code>crossorigin="anonymous"</code>. The entry then checks every other file it loads against hashes built into it, and always loads them from its own exact version.</p>
+  </details>
+
+  <h2>Where next</h2>
+  <p>Try the three demos in <code>demos/</code>: <code>snake.mjs</code> (cli-kit), <code>plasma.wasm</code> (Rust, WASI) and <code>latency-probe.mjs</code>. Add <code>?gt-debug</code> to a page's address to see a timing overlay. Curious how fast it is, what is tested, and what it cannot do? Open the lab notes below.</p>
+
+  <details class="lab" id="lab-notes">
+    <summary>
+      <span class="tab">Lab notes · for the curious · the real fun</span>
+      <span class="skip">Budgets, tests, method and warnings. You can skip this and still use everything above.</span>
+    </summary>
+    <div class="body">
+      <h3>Method</h3>
+      <p>Three parts, each on its own thread. The element (<code>&lt;game-term&gt;</code>) runs on the page: it captures keys and the gamepad, owns focus and the overlays, fetches the program, and enforces the source and <code>net</code> policy. The term worker holds the screen model and draws it with WebGL2 on an OffscreenCanvas, so a busy page cannot stall frames; it falls back to Canvas2D, then to the main thread. The program runs in a classic blob worker made by <code>sandbox.html</code>, a hidden iframe with <code>sandbox="allow-scripts"</code> (an opaque origin), whose Content-Security-Policy is built from <code>net</code>.</p>
+      <p>Output faster than the display is applied in full and drawn once per frame. Block, box and braille characters are drawn as geometry on whole device pixels, so there are no seams. The build is one zero-dependency script (<code>scripts/build.mjs</code>): an ES-module bundler and a comment stripper, checked against acorn's token stream. The entry bakes in its version and the SHA-384 hashes of the term worker and the runner chunks; those are fetched with <code>fetch(…, {integrity})</code> and run from the verified text.</p>
+
+      <h3>Budgets</h3>
+      <div class="scroll"><table>
+        <tr><th>Budget</th><th>Limit</th><th>Result</th><th>Status</th><th>Source</th></tr>
+        <tr><td colspan="5">Measured numbers are added after the perf run.</td></tr>
+      </table></div>
+
+      <h3>Testing</h3>
+      <p>Tier 1, node, every push: <code>node --test</code> covers the core (parser, screen, keys, mouse, paste, width), the renderer's shapes, the host's lifecycle, loader and URL policy, the build, the workflow lint and the zero-dependency check. Tier 2, Playwright in Chromium, Firefox and WebKit: runners, input, isolation (every abuse row), fallbacks, screenshots and the demos, also against the built <code>dist/</code> with <code>E2E_DIST=1</code>. Tier 3, by hand, not yet done: real devices, gamepads and photon latency (filmed key to screen).</p>
+
+
+      <h3>Warnings</h3>
+      <div class="warn"><code>trusted</code> gives a game full page powers, never on a user-supplied src.</div>
+      <div class="warn">A <code>ws:</code> or <code>wss:</code> origin in <code>net</code> gets the visitor's cookies on the WebSocket handshake in Firefox and WebKit (measured in Phase 6). The page cannot omit them.</div>
+      <div class="warn">With no <code>net</code>, a game has no network. In Firefox 132, <code>EventSource</code> inside a worker ignored the Content-Security-Policy, so the program worker deletes <code>EventSource</code>, <code>Worker</code> and <code>SharedWorker</code> from its global before the game runs; a per-engine test proves a one-way GET to an unlisted origin never leaves.</div>
+      <div class="warn">Not verified: Safari itself and iOS Safari (WebKit 18.2 from Playwright was run, not Safari); a backgrounded top tab and low-power mode; the unpkg <code>@1</code> range redirect (it needs a published version: <code>e2e/unpkg.spec.mjs</code> is written and skipped until then).</div>
+      <div class="warn">A program that blocks reading keys (a plain WASI command) needs JSPI: Chrome or Edge 137 and later. Others get a card saying so. There is no SharedArrayBuffer mode. OSC 52 (clipboard) is ignored; sixel and kitty graphics are not in v1.</div>
+      <div class="warn">The CRT theme's curvature and glow are WebGL2 only; the Canvas2D fallback lacks them.</div>
+      <p>Compatibility policy: from 1.0, attributes, events, error codes and the terminal profile only grow. A bad release is deprecated on npm and fixed by a new patch version; a version number is never reused. The package is published with npm trusted publishing (OIDC) and provenance from a tag on <code>main</code>; there is no npm token.</p>
+
+      <h3>Reproduce</h3>
+      <pre><code>git clone https://github.com/bretperry/nitrocade &amp;&amp; cd nitrocade
+pnpm install --frozen-lockfile        # Node 22+, pnpm 10
+node --test                           # tier 1
+node scripts/build.mjs                # dist/ and its sizes
+E2E_DIST=1 npx playwright test        # tier 2, against dist/ (Playwright 1.49.1)
+PERF=1 E2E_DIST=1 npx playwright test e2e/perf.spec.mjs   # budgets: headed, real GPU, one at a time
+node scripts/preview.mjs              # the preview page on http://127.0.0.1:4400/preview/</code></pre>
+    </div>
+  </details>
+
+  <footer>MIT license (<a href="LICENSE">LICENSE</a>) · <a href="https://github.com/bretperry/nitrocade/issues">Contributing: open an issue</a> · Security: <a href="https://github.com/bretperry/nitrocade/security/advisories/new">report privately on GitHub</a> · Updated 2026-12-03</footer>
+</main>
+<script>
+  document.querySelectorAll("main pre").forEach(function (pre) {
+    if (pre.closest(".lab")) return;
+    var b = document.createElement("button");
+    b.className = "copy"; b.textContent = "Copy";
+    b.onclick = function () {
+      navigator.clipboard.writeText(pre.innerText.replace(/^Copy\n?/, "")).then(function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1200); });
+    };
+    pre.appendChild(b);
+  });
+  if (matchMedia("print").matches) document.getElementById("lab-notes").open = true;
+  addEventListener("beforeprint", function () { document.getElementById("lab-notes").open = true; });
+</script>
+</body>
+</html>

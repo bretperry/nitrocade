@@ -76,14 +76,20 @@ test('plasma (Rust WASI reactor) draws half-block pixels each frame and q exits 
   expect(await exitCode(page)).toBe(0);
 });
 
-test('latency probe echoes each key with a sequence number, and q exits 0', async ({ page }) => {
+test('latency probe echoes each key with a sequence number and an epoch-aligned time; "zq" in one chunk echoes z, then exits 0', async ({ page }) => {
   await play(page, '/demos/latency-probe.mjs');
   await waitText(page, /latency probe/);
   await page.keyboard.press('x');
   await waitText(page, /#1 78 \d+\.\d{3}/); // seq 1, hex of "x", the probe's clock
   await page.keyboard.press('y');
   await waitText(page, /#2 79 \d+\.\d{3}/);
-  await page.keyboard.press('q');
+  // The probe's time is epoch ms (performance.timeOrigin + now), so it lines up with the page's own clock.
+  const at = Number((await sr(page)).match(/#2 79 (\d+\.\d{3})/)[1]);
+  const now = await page.evaluate(() => performance.timeOrigin + performance.now());
+  expect(now - at).toBeGreaterThan(0);
+  expect(now - at).toBeLessThan(30000);
+  // A chunk with input and then q: the input is still echoed, and the q quits.
+  await page.evaluate(() => document.querySelector('game-term').write('zq'));
   await exited(page);
   expect(await exitCode(page)).toBe(0);
 });
