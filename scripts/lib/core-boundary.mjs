@@ -156,8 +156,8 @@ export function checkSource(filePath, source) {
 }
 
 /**
- * Walks root/src/core and checks every .mjs/.js file except tests (*.test.mjs, *.test.js),
- * which import node:test and never ship. Passes when src/core is absent.
+ * Walks root/src/core and checks every .mjs/.js file except *.test.mjs / *.test.js (tests import node:test and
+ * the knobs). Passes when src/core is absent.
  * @param {string} root repo root
  * @returns {string[]}
  */
