@@ -71,3 +71,65 @@ export const LOAD_MAX_PARALLEL = 8;
 
 /** Program output sent to the term worker and not yet acknowledged, in bytes; past it, the oldest unsent output drops. */
 export const OUT_MAX_PENDING_BYTES = 1048576;
+
+// ---- renderer (src/render/) ------------------------------------------------------------------
+
+/** Cell font size in CSS px when the page sets none (the `font-size` attribute's default). */
+export const FONT_PX = 16;
+
+/** Cell font when the page sets none: the system monospace, no download. */
+export const FONT_FAMILY = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
+
+/** Cell height as a multiple of the font size (the mockups' line-height). */
+export const LINE_HEIGHT = 1.25;
+
+/** Glyph atlas side in device px; doubles until it holds ATLAS_MIN_SLOTS, up to ATLAS_MAX_PX. */
+export const ATLAS_PX = 2048;
+
+/** Largest atlas side in device px (4096² is 64 MB as a canvas and again as a texture). */
+export const ATLAS_MAX_PX = 4096;
+
+/** Fewest cell-sized glyph slots the atlas doubles to reach; past the cap, overflow resets it. */
+export const ATLAS_MIN_SLOTS = 1024;
+
+/** Frames the renderer keeps re-measuring a font that measures proportional (a fallback not yet replaced). */
+export const FONT_SETTLE_FRAMES = 120;
+
+/** Cursor blink half-period, in ms. */
+export const CURSOR_BLINK_MS = 530;
+
+/** theme="crisp": default colors and the 16-color palette (the mockups' terminal tokens). */
+export const THEME_CRISP = {
+  fg: '#e6e8ee',
+  bg: '#0d0f14',
+  cursor: '#e6e8ee',
+  ansi: [
+    '#1b1e27', '#ff6b6b', '#4fd1a5', '#ffb454', '#6aa8ff', '#c792ea', '#5ccfe6', '#c7cad4',
+    '#8a90a0', '#ff8f8f', '#7ee0bf', '#ffcc80', '#96c2ff', '#ddb3ff', '#8fe3f2', '#f3f4f8',
+  ],
+};
+
+/** theme="crt": green phosphor defaults; the program's palette stays the same. */
+export const THEME_CRT = {
+  fg: '#9cffc8',
+  bg: '#0f1a14',
+  cursor: '#9cffc8',
+  ansi: THEME_CRISP.ansi,
+};
+
+/** theme="crt" post-process (mockup 10). Lengths in CSS px; alphas 0-1. */
+export const CRT = {
+  curvature: 0.03, // barrel distortion at the corners
+  edgeBg: '#050806', // background at the corners (radial gradient from the theme bg)
+  scanlinePx: 3, // scanline period
+  scanlineDarkPx: 1, // dark part of each period
+  scanlineAlpha: 0.28,
+  glowPx: 4, // text glow radius
+  glow: [120, 255, 180, 0.55], // rgba
+  vignettePx: 60, // inset shadow depth
+  vignetteAlpha: 0.75,
+  cornerPx: 18, // rounded glass
+  flickerMs: 4000, // flicker period; off under prefers-reduced-motion
+  flickerAt: 0.98, // fraction of the period where the dim step starts
+  flickerOpacity: 0.93,
+};
