@@ -100,11 +100,13 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 
+// A fullscreen triangle from a real buffer: WebKit draws nothing with no attribute enabled.
 const POST_VS = `#version 300 es
+layout(location = 0) in vec2 aPos;
 void main() {
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
+const POST_TRIANGLE = new Float32Array([-1, -1, 3, -1, -1, 3]);
 
 const POST_FS = `#version 300 es
 precision highp float;
@@ -276,6 +278,13 @@ export class WebGL2Renderer {
     if (!this.cellProg || this.lostGeneration !== this.restored) {
       this.cellProg = compile(gl, CELL_VS, CELL_FS);
       this.postProg = compile(gl, POST_VS, POST_FS);
+      this.postVao = gl.createVertexArray();
+      gl.bindVertexArray(this.postVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, POST_TRIANGLE, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindVertexArray(null);
       this.vao = gl.createVertexArray();
       this.buf = gl.createBuffer();
       this.tex = gl.createTexture();
@@ -473,7 +482,9 @@ export class WebGL2Renderer {
       gl.uniform3f(p.u.uBg, ((bg >> 16) & 255) / 255, ((bg >> 8) & 255) / 255, (bg & 255) / 255);
       gl.uniform3f(p.u.uEdgeBg, ((e >> 16) & 255) / 255, ((e >> 8) & 255) / 255, (e & 255) / 255);
       gl.uniform1f(p.u.uFlicker, flicker ? CRT.flickerOpacity : 1);
+      gl.bindVertexArray(this.postVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
     }
     return true;
   }

@@ -15,8 +15,10 @@ const gt = (window.gt = { frames: 0, restored: 0, size: null, kind: null, info: 
 function onMsg(m) {
   if (m.type === 'size') {
     Object.assign(gt, { size: m.size, kind: m.kind, info: m.info });
-    canvas.style.width = `${m.size.cssWidth}px`;
-    canvas.style.height = `${m.size.cssHeight}px`;
+    // ?skew=<css px> sizes the canvas off its whole-px size: the spec's control for the seam check.
+    const skew = Number(q.get('skew') || 0);
+    canvas.style.width = `${m.size.cssWidth + skew}px`;
+    canvas.style.height = `${m.size.cssHeight + skew}px`;
   } else if (m.type === 'frame') {
     gt.frames = m.frames;
     gt.restored = m.restored;

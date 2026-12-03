@@ -139,6 +139,13 @@ test.describe('no seams', () => {
   }
 });
 
+test('control: the seam check fails when the canvas is resampled', async ({ browser }) => {
+  const { context, page, gt } = await open(browser, 1.25, 'scene=seams&skew=7.3');
+  const fails = await inPage(page, [await shoot(page)], seamCheck, { cw: gt.size.cellW, ch: gt.size.cellH });
+  expect(fails.length).toBeGreaterThan(0);
+  await context.close();
+});
+
 test('the main-thread fallback draws the same pixels as the worker', async ({ browser }) => {
   const w = await open(browser, 1, 'scene=seams');
   const m = await open(browser, 1, 'scene=seams&mode=main');
@@ -167,9 +174,13 @@ test('CRT theme: post-processed, corners clear', async ({ browser }) => {
   const { context, page, gt } = await open(browser, 1, 'scene=crt');
   expect(gt.kind).toBe('webgl2');
   const shot = await shoot(page);
-  // The rounded glass leaves the corner pixel showing the page (#202020).
-  const corner = await inPage(page, [shot], ([img]) => [...img.data.slice(0, 3)]);
+  // The rounded glass leaves the corner pixel showing the page (#202020); the middle is drawn.
+  const [corner, middle] = await inPage(page, [shot], ([img]) => {
+    const at = (x, y) => [...img.data.slice((y * img.w + x) * 4, (y * img.w + x) * 4 + 3)];
+    return [at(0, 0), at(img.w >> 1, img.h >> 1)];
+  });
   expect(corner).toEqual([0x20, 0x20, 0x20]);
+  expect(middle).not.toEqual([0x20, 0x20, 0x20]);
   expect(shot).toMatchSnapshot('crt-dpr1.png');
   await context.close();
 });
