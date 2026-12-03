@@ -48,6 +48,30 @@ export const SCROLLBACK_LINES = 1000;
 /** Smallest cell size in pixels before the "Too small" overlay shows. */
 export const MIN_CELL_PX = 6;
 
+/** stdin bytes the program worker holds while the program isn't reading; the oldest drop past it. */
+export const STDIN_HELD_MAX = 1000000;
+
+/** Buffered program output, in bytes, that is sent at once instead of at the end of the task. */
+export const STDOUT_FLUSH_BYTES = 65536;
+
+/** Linear memory reserved for an Asyncify program's saved stack, in bytes (whole 64 KiB pages). */
+export const ASYNCIFY_DATA_BYTES = 65536;
+
+/** Bytes a program may download, all its files together; checked while streaming. */
+export const LOAD_MAX_BYTES = 16 * 1048576;
+
+/** Files in one program's import graph. */
+export const LOAD_MAX_MODULES = 256;
+
+/** Longest import chain from the entry. */
+export const LOAD_MAX_DEPTH = 64;
+
+/** Program file requests in flight at once. */
+export const LOAD_MAX_PARALLEL = 8;
+
+/** Program output sent to the term worker and not yet acknowledged, in bytes; past it, the oldest unsent output drops. */
+export const OUT_MAX_PENDING_BYTES = 1048576;
+
 // ---- renderer (src/render/) ------------------------------------------------------------------
 
 /** Cell font size in CSS px when the page sets none (the `font-size` attribute's default). */

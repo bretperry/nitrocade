@@ -1,0 +1,15 @@
+[package]
+name = "command"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "command"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
