@@ -39,6 +39,23 @@ export function spawnProgram(o) {
   return o.mode === 'direct' ? spawnDirect(o) : spawnSandbox(o);
 }
 
+/**
+ * Does a violation's blockedURI name the sandbox frame? 'exact' when it is the sandbox URL (query and
+ * hash aside), 'origin' when the engine reports only the origin (measured in Phase 0c), else no: an
+ * unrelated blocked iframe must not turn a working game into GT_CSP.
+ */
+export function sandboxBlock(blocked, sandboxUrl) {
+  try {
+    const b = new URL(String(blocked));
+    const s = new URL(sandboxUrl);
+    if (b.origin !== s.origin) return null;
+    if (b.pathname === s.pathname) return 'exact';
+    return b.pathname === '/' && !/^[a-z]+:\/\/[^/]+\/./i.test(String(blocked)) ? 'origin' : null;
+  } catch {
+    return null;
+  }
+}
+
 function listenViolations(doc, onViolation) {
   const f = (e) => onViolation(e);
   doc.addEventListener('securitypolicyviolation', f, true);
@@ -95,7 +112,11 @@ function spawnSandbox(o) {
     };
     o.signal?.addEventListener('abort', () => fail(o.signal.reason ?? new Error('aborted')), { once: true });
     stopViolations = listenViolations(doc, (e) => {
-      if (/frame-src|child-src/.test(e.effectiveDirective ?? '')) fail(cspError(e, 'frame'));
+      if (!/frame-src|child-src/.test(e.effectiveDirective ?? '')) return;
+      const hit = sandboxBlock(e.blockedURI, o.sandboxUrl);
+      if (hit === 'exact') fail(cspError(e, 'frame'));
+      // Origin only: another frame on that origin could be the one blocked, so wait to see whether ours says ready.
+      else if (hit === 'origin') setTimeout(() => fail(cspError(e, 'frame')), 400);
     });
     timer = setTimeout(() => fail(gtError('GT_LOAD_FAILED', "Couldn't start the game", "the sandbox page didn't start: it may be served with the wrong type or blocked.", HANDSHAKE_FIX)), SANDBOX_READY_MS);
     onMsg = (e) => {

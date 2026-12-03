@@ -31,15 +31,19 @@ export function isPasteChord(ev, isMac) {
   return isMac ? ev.metaKey === true && !ev.ctrlKey && !ev.altKey : ev.ctrlKey === true && ev.shiftKey === true && !ev.altKey && !ev.metaKey;
 }
 
-/** True for a key the browser keeps: reload, devtools, zoom. */
-export function isBrowserKey(ev) {
+/**
+ * True for a key the browser keeps: reload, devtools, zoom, always (Keyboard Lock included); and,
+ * without Keyboard Lock, Ctrl/Cmd W, T, N. Under the lock only those three reach the program.
+ */
+export function isBrowserKey(ev, lock = false) {
   const mod = ev.ctrlKey === true || ev.metaKey === true;
   const k = typeof ev.key === 'string' ? ev.key.toLowerCase() : '';
   if (BROWSER_FKEYS.has(ev.key)) return true;
   if (!mod) return false;
   if (k === 'r') return true;
   if (ev.shiftKey && k === 'i') return true;
-  return k === '+' || k === '=' || k === '-' || k === '_' || k === '0';
+  if (k === '+' || k === '=' || k === '-' || k === '_' || k === '0') return true;
+  return !lock && !ev.altKey && (k === 'w' || k === 't' || k === 'n');
 }
 
 /**
@@ -81,7 +85,7 @@ export function createInput(o) {
     keydown(ev) {
       if (ev.isComposing || ev.keyCode === 229 || ev.key === 'Dead' || ev.key === 'Unidentified' || ev.key === 'Process') return false;
       if (isPasteChord(ev, o.isMac)) return false;
-      if (!o.lockActive() && isBrowserKey(ev)) return false;
+      if (isBrowserKey(ev, o.lockActive())) return false;
       if (ev.key === 'Escape') {
         if (held.has('Escape') && ev.repeat) return escTimer !== null; // swallow autorepeat while the hold timer runs
       }
@@ -108,7 +112,9 @@ export function createInput(o) {
         api.releaseAll();
         return false;
       }
-      held.delete(keyId(ev));
+      // Only a key that is down gets a release: a keyup for a pass-through key (F5, Ctrl-=), or a late one after a
+      // blur already released it, sends nothing.
+      if (!held.delete(keyId(ev))) return false;
       if (ev.isComposing || ev.key === 'Dead' || ev.key === 'Unidentified' || ev.key === 'Process') return false;
       if (isPasteChord(ev, o.isMac)) return false;
       const s = encode(keyEventFromDom(ev, 'release'));

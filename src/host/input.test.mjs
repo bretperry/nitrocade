@@ -41,12 +41,36 @@ test('browser keys are never sent or prevented: reload, devtools, zoom', () => {
   assert.equal(isBrowserKey(key('a')), false);
 });
 
-test('under Keyboard Lock the browser keys reach the program', () => {
+test('reload, devtools, and zoom are the browser\'s even under Keyboard Lock; only Ctrl/Cmd W, T, N reach the program, and only under it', () => {
   const r = rig({ lock: true });
-  assert.equal(r.input.keydown(key('r', { ctrlKey: true })), true);
-  assert.deepEqual(r.sent, ['\x12']);
+  for (const k of [key('r', { ctrlKey: true }), key('F12'), key('F5'), key('=', { ctrlKey: true }), key('I', { ctrlKey: true, shiftKey: true })]) {
+    assert.equal(r.input.keydown(k), false, JSON.stringify(k));
+  }
+  assert.deepEqual(r.sent, []);
+  assert.equal(r.input.keydown(key('w', { ctrlKey: true })), true);
+  assert.deepEqual(r.sent, ['\x17']);
   r.input.keydown(key('Escape'));
   assert.equal(r.input.holdingEsc, false, 'the hold is off under lock');
+  const free = rig();
+  assert.equal(free.input.keydown(key('w', { ctrlKey: true })), false, 'without the lock Ctrl-W is the browser\'s');
+  assert.equal(free.input.keydown(key('t', { metaKey: true })), false);
+});
+
+test('a keyup releases only a key that is down', () => {
+  const r = rig({ modes: { kittyFlags: 11 } });
+  r.input.keyup(key('F5'));
+  r.input.keyup(key('=', { ctrlKey: true }));
+  assert.deepEqual(r.sent, [], 'keyups with no press send nothing');
+  r.input.keydown(key('a'));
+  r.sent.length = 0;
+  r.input.releaseAll(); // blur
+  assert.equal(r.sent.length, 1);
+  r.input.keyup(key('a')); // the late keyup after the blur
+  assert.equal(r.sent.length, 1, 'no second release');
+  r.input.keydown(key('b'));
+  r.sent.length = 0;
+  r.input.keyup(key('b'));
+  assert.equal(r.sent.length, 1);
 });
 
 test('the paste chord is the browser, Ctrl-V is a key: Cmd-V on macOS, Ctrl-Shift-V elsewhere', () => {

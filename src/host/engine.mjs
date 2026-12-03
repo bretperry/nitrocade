@@ -258,7 +258,7 @@ export function createEngine({ post, raf = (f) => requestAnimationFrame(f), now 
         schedule();
         break;
       case 'detach':
-        if (!run || run.runId === m.runId) detach();
+        if (m.runId === undefined || run?.runId === m.runId) detach();
         break;
       case 'focus':
         o.focused = m.on;

@@ -4,7 +4,8 @@
 // API and states: docs/plans/game-term.md → API, Mockups. The component never writes
 // document.title: a program's OSC 0/2 title leaves only as the "gt-title" event.
 
-import { THEME_CRISP, THEME_CRT, FONT_PX, FS_HINT_MS, HINT_MS, LOAD_TIMEOUT_MS, POSTER_COLS, POSTER_ROWS, STILL_LOADING_MS, TOOLBAR_IDLE_MS } from '../knobs.mjs';
+import { THEME_CRISP, THEME_CRT, FONT_PX, FONT_PX_MAX, FONT_PX_MIN, FS_HINT_MS, HINT_MS, LOAD_TIMEOUT_MS, PASTE_MAX, POSTER_COLS, POSTER_ROWS, STILL_LOADING_MS, TOOLBAR_IDLE_MS } from '../knobs.mjs';
+import { MAX_COLS, MAX_ROWS } from '../core/limits.mjs';
 import { createInput } from './input.mjs';
 import { createLifecycle } from './lifecycle.mjs';
 import { fileName, gtError, loadProgram } from './loader.mjs';
@@ -20,9 +21,10 @@ const isMac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
 const runnerUrl = (kind) => new URL(kind === 'wasm' ? '../runner/wasi.mjs' : '../runner/js.mjs', import.meta.url).href;
 const termWorkerUrl = () => new URL('./term-worker.mjs', import.meta.url);
 const sandboxUrl = () => new URL('./sandbox.html', import.meta.url).href;
-const intAttr = (v) => {
+/** A positive integer attribute, clamped to the screen's limits (a huge value can't size the element past them). */
+const intAttr = (v, max) => {
   const n = Number.parseInt(v ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0;
 };
 
 function h(tag, props = {}, ...kids) {
@@ -199,6 +201,7 @@ export class GameTerm extends HTMLElement {
     this.#dprQuery?.[0].removeEventListener('change', this.#dprQuery[1]);
     this.#dprQuery = null;
     this.#teardownEngine();
+    this.#leaveFullscreenIfOurs();
     this.#setExpanded(false);
   }
 
@@ -240,10 +243,14 @@ export class GameTerm extends HTMLElement {
     const sr = h('pre', { class: 'sr', hidden: true, 'aria-live': 'off', role: 'region', 'aria-label': 'Screen rows as text' });
     const btn = (label, title, on, extra = {}) => h('button', { type: 'button', title, 'aria-label': title, onclick: on, ...extra, text: label });
     const toolbar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': 'Terminal controls', hidden: true });
-    const fsBtn = btn('⛶', 'Fullscreen', () => this.fullscreen());
-    const restartBtn = btn('↻', 'Restart', () => this.restart());
+    const act = (f) => () => {
+      f();
+      this.#els.cap.focus({ preventScroll: true }); // the toolbar is the way out of the game, not where keys should end up
+    };
+    const fsBtn = btn('⛶', 'Fullscreen', act(() => this.fullscreen()));
+    const restartBtn = btn('↻', 'Restart', act(() => this.restart()));
     const srBtn = btn('⌨︎', 'Screen reader mode', () => this.#toggleSr(), { 'aria-pressed': 'false' });
-    const closeBtn = btn('✕', 'Close', () => this.#setExpanded(false), { hidden: true });
+    const closeBtn = btn('✕', 'Close', act(() => this.#setExpanded(false)), { hidden: true });
     toolbar.append(fsBtn, restartBtn, srBtn, closeBtn);
     // One tab stop: after hold-Esc the next Tab leaves the element; the arrow keys walk the buttons.
     const stops = () => [...toolbar.querySelectorAll('button:not([hidden])')];
@@ -273,6 +280,7 @@ export class GameTerm extends HTMLElement {
       isMac: isMac(),
       lockActive: () => this.#lock,
       onEscHold: () => this.#leave(),
+      onPasteTruncated: () => this.#showHint(`Paste was cut at ${Math.round(PASTE_MAX / 1e6)} MB`, HINT_MS),
     });
 
     gate.addEventListener('click', () => this.#gateStart());
@@ -313,6 +321,15 @@ export class GameTerm extends HTMLElement {
     box.addEventListener('pointerdown', (e) => this.#onPointer(e, 'press'));
     box.addEventListener('pointerup', (e) => this.#onPointer(e, 'release'));
     box.addEventListener('pointermove', (e) => this.#onPointer(e, 'move'));
+    const endPointer = () => {
+      // Capture lost or the pointer cancelled with a button down: the program gets its release.
+      if (!this.#pointerButton || this.state !== 'running') return;
+      const button = this.#pointerButton;
+      this.#pointerButton = null;
+      if (this.#lastCell) this.#input.mouse({ action: 'release', button, ...this.#lastCell });
+    };
+    box.addEventListener('pointercancel', endPointer);
+    box.addEventListener('lostpointercapture', endPointer);
     box.addEventListener('pointerleave', () => {
       this.#lastCell = null;
       this.#linkHover(null);
@@ -348,8 +365,19 @@ export class GameTerm extends HTMLElement {
     return this.getAttribute('src');
   }
 
+  /** The src's file name for the poster and cards; a src that isn't a URL shows as typed (start() then gives GT_BLOCKED_SRC). */
+  #srcName() {
+    const src = this.#src();
+    if (!src) return '';
+    try {
+      return fileName(new URL(src, document.baseURI).href);
+    } catch {
+      return String(src).slice(0, 60);
+    }
+  }
+
   #label() {
-    return this.getAttribute('title') || (this.#src() ? fileName(new URL(this.#src(), document.baseURI).href) : 'game-term');
+    return this.getAttribute('title') || this.#srcName() || 'game-term';
   }
 
   #theme() {
@@ -357,7 +385,7 @@ export class GameTerm extends HTMLElement {
   }
 
   #grid2() {
-    return { cols: intAttr(this.getAttribute('cols')), rows: intAttr(this.getAttribute('rows')) };
+    return { cols: intAttr(this.getAttribute('cols'), MAX_COLS), rows: intAttr(this.getAttribute('rows'), MAX_ROWS) };
   }
 
   #aspect() {
@@ -404,6 +432,8 @@ export class GameTerm extends HTMLElement {
   #emit(st) {
     this.setAttribute('data-state', st.state);
     this.#render();
+    // A click-to-start puts the focus in before the program runs: the setup it skipped happens now.
+    if (st.state === 'running' && this.#capFocus) this.#focusSetup();
     this.dispatchEvent(new CustomEvent('gt-state', {
       bubbles: true, composed: true, detail: { state: st.state, exitCode: st.exitCode, error: st.error },
     }));
@@ -426,12 +456,11 @@ export class GameTerm extends HTMLElement {
       run.control.port1.close();
       run.hostIn.port1.close();
     }
-    this.#engine?.post({ t: 'detach' });
+    this.#engine?.post({ t: 'detach', runId: run?.runId });
     this.#input?.releaseAll();
     this.#stopPad();
     clearTimeout(this.#stillTimer);
     this.#progress = null;
-    this.#leaveFullscreenIfOurs();
   }
 
   // ---- load ------------------------------------------------------------------------------
@@ -440,12 +469,13 @@ export class GameTerm extends HTMLElement {
     const ac = new AbortController();
     this.#abort = ac;
     const stale = () => ac.signal.aborted || this.#lc.state.runId !== runId || this.#lc.state.state !== 'loading';
+    const trusted = this.#trusted; // taken once: flipping it during the load can't change how this run starts
     clearTimeout(this.#stillTimer);
     this.#loadingSince = performance.now();
     this.#stillTimer = setTimeout(() => this.#render(), STILL_LOADING_MS);
     try {
       if (!this.#src()) throw gtError('GT_LOAD_FAILED', 'No game set', 'there is no src attribute.', 'add src="game.mjs" to <game-term>.');
-      const url = resolveSrc(this.#src(), document.baseURI, { trusted: this.trusted, pageOrigin: location.origin });
+      const url = resolveSrc(this.#src(), document.baseURI, { trusted, pageOrigin: location.origin });
       const net = parseNet(this.getAttribute('net'));
       const args = parseArgs(this.getAttribute('args'));
       const type = this.getAttribute('type');
@@ -454,7 +484,7 @@ export class GameTerm extends HTMLElement {
       }
       const engineUp = this.#ensureEngine();
       const program = await loadProgram(url, {
-        type, signal: ac.signal, redirect: this.trusted ? 'error' : 'follow',
+        type, signal: ac.signal, redirect: trusted ? 'error' : 'follow',
         onProgress: (p) => {
           this.#progress = p;
           this.#render();
@@ -464,7 +494,7 @@ export class GameTerm extends HTMLElement {
       const runner = await loadProgram(runnerUrl(program.type), { type: 'module', allowNonLiteral: true, signal: ac.signal });
       const size = await engineUp;
       if (stale()) return;
-      this.#pending = { program, runner, net, args, size, url };
+      this.#pending = { program, runner, net, args, size, url, trusted };
       this.#lc.dispatch({ type: 'loaded', runId });
     } catch (err) {
       if (stale() && ac.signal.aborted) return;
@@ -583,7 +613,7 @@ export class GameTerm extends HTMLElement {
     const fit = this.getAttribute('fit') === 'fill' ? 'fill' : 'contain';
     this.#engine.post({
       t: 'layout', box: this.#box(), dpr: globalThis.devicePixelRatio || 1, cols, rows, fit,
-      fontPx: Number(this.getAttribute('font-size')) > 0 ? Number(this.getAttribute('font-size')) : FONT_PX,
+      fontPx: Number(this.getAttribute('font-size')) > 0 ? Math.min(FONT_PX_MAX, Math.max(FONT_PX_MIN, Number(this.getAttribute('font-size')))) : FONT_PX,
     });
   }
 
@@ -645,7 +675,7 @@ export class GameTerm extends HTMLElement {
         if (this.state === 'loading' || this.state === 'running') {
           this.#lc.dispatch({
             type: 'fail', runId: this.#lc.state.runId,
-            error: gtError('GT_UNSUPPORTED', "Couldn't draw the game", 'this browser could not set up a canvas to draw on.', 'try another browser.'),
+            error: gtError('GT_RENDER_FAILED', "Couldn't draw the game", 'this browser could not set up a canvas to draw on.', 'try another browser.'),
           });
         }
         break;
@@ -700,7 +730,7 @@ export class GameTerm extends HTMLElement {
     };
     try {
       run.program = await spawnProgram({
-        mode: this.trusted ? 'direct' : 'sandbox', sandboxUrl: sandboxUrl(), workerSource: workerSource(),
+        mode: p.trusted ? 'direct' : 'sandbox', sandboxUrl: sandboxUrl(), workerSource: workerSource(),
         init, transfer, net: p.net, parent: this.#els.box, signal: this.#abort?.signal,
         onFail: (err) => this.#lc.dispatch({ type: 'fail', runId, error: err }),
       });
@@ -782,17 +812,20 @@ export class GameTerm extends HTMLElement {
     this.#capFocus = on;
     this.#engine?.post({ t: 'focus', on });
     if (on) {
-      if (this.state === 'running') {
-        this.#input.focus(true);
-        this.#firstFocusHint();
-        this.#startPad();
-      }
+      if (this.state === 'running') this.#focusSetup();
     } else {
       this.#input.releaseAll();
       if (this.state === 'running') this.#input.focus(false);
       this.#stopPad();
     }
     this.#renderState();
+  }
+
+  /** What a focused, running game needs: the 1004 event, the first-focus hint, the gamepad poll. */
+  #focusSetup() {
+    this.#input.focus(true);
+    this.#firstFocusHint();
+    this.#startPad();
   }
 
   #leave() {
@@ -879,10 +912,15 @@ export class GameTerm extends HTMLElement {
         return;
       }
       this.#pointerButton = ['left', 'middle', 'right'][e.button] ?? 'left';
+      try {
+        this.#els.box.setPointerCapture(e.pointerId); // the release arrives even when it happens outside the box
+      } catch {
+        // a synthetic event has no active pointer
+      }
       e.preventDefault?.();
     } else if (action === 'release') {
-      if (e.pointerType === 'touch') return;
-      const button = this.#pointerButton ?? 'left';
+      if (e.pointerType === 'touch' || !this.#pointerButton) return;
+      const button = this.#pointerButton;
       this.#pointerButton = null;
       this.#input.mouse({ action: 'release', button, ...cell, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey });
       return;
@@ -1037,9 +1075,25 @@ export class GameTerm extends HTMLElement {
 
   #renderTooSmall() {
     const t = this.#els.tooSmall;
-    t.replaceChildren(h('div', { class: 'card center' }, h('div', { text: 'Too small to play here', style: 'font:12px system-ui' }),
-      h('div', { class: 'btns' }, h('button', { type: 'button', class: 'primary', text: this.#fullscreenAvailable() ? '⛶ Play fullscreen' : '⤢ Expand', onclick: () => this.fullscreen() }))));
+    const fs = this.#fullscreenAvailable();
+    this.#keyed(t, `toosmall|${fs}`, () => h('div', { class: 'card center' }, h('div', { text: 'Too small to play here', style: 'font:12px system-ui' }),
+      h('div', { class: 'btns' }, h('button', { type: 'button', class: 'primary', text: fs ? '⛶ Play fullscreen' : '⤢ Expand', onclick: this.#act(() => this.fullscreen()) }))));
     t.classList.add('over');
+  }
+
+  /** A card button's action: do it, then put the focus back on the game's input. */
+  #act(f) {
+    return () => {
+      f();
+      this.#els.cap.focus({ preventScroll: true });
+    };
+  }
+
+  /** Builds el's content once per key: a rebuild would drop the focused or half-clicked button under the pointer. */
+  #keyed(el, key, build) {
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    el.replaceChildren(build());
   }
 
   #copyDetails(err) {
@@ -1062,7 +1116,8 @@ export class GameTerm extends HTMLElement {
     panel.hidden = !(st === 'exited' || st === 'error');
     panel.classList.toggle('over', crashed);
     toolbar.hidden = !(st === 'running');
-    const showTooSmall = st === 'running' && this.#size?.tooSmall;
+    // Expanded or fullscreen is the way out of "too small": there it plays small, with the rotate hint, not a card that offers the same again.
+    const showTooSmall = st === 'running' && this.#size?.tooSmall && !this.#expanded && document.fullscreenElement !== this;
     tooSmall.hidden = !showTooSmall;
     if (showTooSmall) this.#renderTooSmall();
     box.classList.toggle('focused', this.#capFocus);
@@ -1080,31 +1135,32 @@ export class GameTerm extends HTMLElement {
     if (st === 'idle') {
       gate.setAttribute('role', 'button');
       gate.setAttribute('aria-label', src ? `Play ${name}, terminal game. Press Enter to play.` : 'No game set');
-      gate.replaceChildren(src
-        ? h('div', { class: 'center' }, h('div', { class: 'title', text: name }), h('div', { class: 'play', text: '▶ Click or press Enter to play' }), h('div', { class: 'sub', text: `${gridText} · ${fileName(new URL(src, document.baseURI).href)}` }))
+      this.#keyed(gate, `idle|${src ?? ''}|${name}|${gridText}`, () => src
+        ? h('div', { class: 'center' }, h('div', { class: 'title', text: name }), h('div', { class: 'play', text: '▶ Click or press Enter to play' }), h('div', { class: 'sub', text: `${gridText} · ${this.#srcName()}` }))
         : h('div', { class: 'center' }, h('div', { text: 'No game set.' }), h('div', { class: 'sub' }, 'Add ', h('span', { class: 'play', text: 'src="game.mjs"' }), ' to <game-term>.')));
     } else if (st === 'loading') {
       gate.setAttribute('role', 'status');
       gate.removeAttribute('aria-label');
+      gate.dataset.key = '';
       const p = this.#progress;
       const unknown = !p || !p.total;
       const bar = h('div', { class: `bar${unknown ? ' unknown' : ''}` }, h('i', { style: unknown ? '' : `width:${Math.min(100, Math.round((p.loaded / p.total) * 100))}%` }));
-      const fn = src ? fileName(new URL(src, document.baseURI).href) : '';
+      const fn = this.#srcName();
       const sizeText = p && p.total ? ` · ${kb(p.loaded)} of ${kb(p.total)}` : p ? ` · ${kb(p.loaded)}` : '';
       const slow = performance.now() - this.#loadingSince > STILL_LOADING_MS;
       gate.replaceChildren(h('div', { class: 'center' }, h('div', { text: `Loading ${fn}${sizeText}` }), bar, h('div', { class: 'sub', text: slow ? 'Still loading… · Esc cancels' : 'Esc cancels' })));
     }
     if (st === 'exited') {
       const code = this.exitCode;
-      panel.replaceChildren(h('div', { class: 'card center' }, h('div', {}, `${name} exited `, h('span', { class: 'd', text: `(code ${code})` })),
-        h('div', { class: 'btns' }, h('button', { type: 'button', class: 'primary', text: '↻ Play again', onclick: () => this.restart() }),
+      this.#keyed(panel, `exited|${name}|${code}`, () => h('div', { class: 'card center' }, h('div', {}, `${name} exited `, h('span', { class: 'd', text: `(code ${code})` })),
+        h('div', { class: 'btns' }, h('button', { type: 'button', class: 'primary', text: '↻ Play again', onclick: this.#act(() => this.restart()) }),
           code !== 0 ? h('button', { type: 'button', text: 'Copy details', onclick: () => this.#copyDetails({ message: `${name} exited (code ${code})` }) }) : null)));
     } else if (st === 'error' && err) {
       const retry = err.code === 'GT_CRASHED' ? '↻ Restart' : 'Retry';
-      panel.replaceChildren(h('div', { class: 'card' }, h('strong', { text: err.message }),
+      this.#keyed(panel, `error|${err.code}|${err.message}|${err.why}|${err.fix}`, () => h('div', { class: 'card' }, h('strong', { text: err.message }),
         err.why ? h('div', { class: 'why', text: `Why: ${err.why}` }) : null,
         err.fix ? h('div', { class: 'fix', text: `Fix: ${err.fix}` }) : null,
-        h('div', { class: 'btns' }, h('button', { type: 'button', class: 'primary', text: retry, onclick: () => this.restart() }),
+        h('div', { class: 'btns' }, h('button', { type: 'button', class: 'primary', text: retry, onclick: this.#act(() => this.restart()) }),
           h('button', { type: 'button', text: 'Copy details', onclick: () => this.#copyDetails(err) }))));
     }
     // announce state changes only

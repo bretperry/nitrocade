@@ -22,6 +22,16 @@ const shot = async (page, testInfo, name) => {
   await testInfo.attach(name, { body: await page.locator('game-term').screenshot({ path }), contentType: 'image/png' });
 };
 
+const fsStub = () => {
+  let fs = null;
+  Object.defineProperty(document, 'fullscreenElement', { get: () => fs, configurable: true });
+  Element.prototype.requestFullscreen = function () {
+    fs = this;
+    document.dispatchEvent(new Event('fullscreenchange'));
+    return Promise.resolve();
+  };
+};
+
 for (const width of WIDTHS) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 800 } });
@@ -98,6 +108,62 @@ for (const width of WIDTHS) {
       expect(await card(page)).toContain('Too small to play here');
       expect(await card(page)).toContain('Play fullscreen');
       await shot(page, testInfo, `14-toosmall-${width}`);
+    });
+
+    test('mockups 12 and 13: fullscreen with Keyboard Lock, and without', async ({ page }, testInfo) => {
+      test.skip(width < 768, 'fullscreen is the wide case');
+      for (const [name, lock] of [['12-fullscreen-lock', true], ['13-fullscreen-nolock', false]]) {
+        await page.addInitScript(fsStub);
+        await page.addInitScript((l) => {
+          Object.defineProperty(navigator, 'keyboard', { value: l ? { lock: async () => {}, unlock() {} } : undefined, configurable: true });
+        }, lock);
+        await open(page, { src: '../js/keylog.mjs', autoplay: 'now', title: 'snake' });
+        await state(page, 'running');
+        await page.locator('game-term').click({ position: { x: 100, y: 100 } });
+        await page.evaluate(() => document.querySelector('game-term').fullscreen());
+        await page.waitForFunction(() => !document.querySelector('game-term').shadowRoot.querySelector('.hint').hidden);
+        const hint = await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.hint').textContent);
+        expect(hint).toBe(lock ? 'Hold Esc to exit fullscreen' : "Esc exits fullscreen · games can't use Esc here");
+        await shot(page, testInfo, `${name}-${width}`);
+      }
+    });
+
+    test('mockup 16: screen reader mode', async ({ page }, testInfo) => {
+      await open(page, { src: '../js/keylog.mjs', autoplay: 'now', title: 'snake' });
+      await state(page, 'running');
+      await page.locator('game-term').click({ position: { x: 100, y: 100 } });
+      await page.mouse.move(100, 100);
+      const b = await page.evaluate(() => {
+        const r = document.querySelector('game-term').shadowRoot.querySelector('button[aria-pressed]').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      await page.mouse.click(b.x, b.y);
+      await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent.includes('row 1: keylog ready'));
+      expect(await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').getAttribute('aria-live'))).toBe('off');
+      await shot(page, testInfo, `16-sr-mode-${width}`);
+    });
+
+    test('mockup 15: the narrow page: poster, Too small with Expand, expanded portrait', async ({ page }, testInfo) => {
+      test.skip(width !== 360, 'the phone case');
+      await page.addInitScript(() => {
+        delete Element.prototype.requestFullscreen;
+        Object.defineProperty(document, 'fullscreenEnabled', { value: false, configurable: true });
+      });
+      await open(page, { src: '../js/keylog.mjs', autoplay: 'click', title: 'snake' });
+      await shot(page, testInfo, `15a-poster-${width}`);
+      await page.mouse.click(180, 200);
+      await state(page, 'running');
+      await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden])')?.textContent.includes('Expand'));
+      await shot(page, testInfo, `15b-toosmall-expand-${width}`);
+      const b = await page.evaluate(() => {
+        const r = document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden]) button').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      await page.mouse.click(b.x, b.y);
+      await page.waitForFunction(() => document.querySelector('game-term').hasAttribute('data-expanded'));
+      await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.hint').textContent === 'Turn sideways for a bigger screen');
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: process.env.GT_SHOTS ? `${process.env.GT_SHOTS}/15c-expanded-portrait-${width}-${testInfo.project.name}.png` : undefined });
     });
   });
 }

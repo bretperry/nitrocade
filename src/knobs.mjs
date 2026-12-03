@@ -157,3 +157,7 @@ export const POSTER_ROWS = 24;
 
 /** A tick's dt (ms) is capped here so a stalled tab doesn't hand a reactor a huge step. */
 export const TICK_DT_MAX_MS = 100;
+
+/** Smallest and largest cell font a `font-size` attribute may ask for, in CSS px. */
+export const FONT_PX_MIN = 4;
+export const FONT_PX_MAX = 96;

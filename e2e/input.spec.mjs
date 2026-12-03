@@ -25,6 +25,39 @@ const inShadow = (page, fn, arg) => page.evaluate(({ src, arg: a }) => {
   return new Function('el', 'arg', `return (${src})(el, arg)`)(el, a);
 }, { src: fn.toString(), arg });
 const isMac = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+// Real pointer input at the centre of an element inside the shadow root.
+const centre = (page, sel) => page.evaluate((q) => {
+  const r = document.querySelector('game-term').shadowRoot.querySelector(q).getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}, sel);
+const realClick = async (page, sel) => {
+  const p = await centre(page, sel);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.up();
+};
+// A fake fullscreen: the page can't really go fullscreen headless, so the element's own calls are counted.
+const fsStub = () => {
+  let fs = null;
+  window.__fs = { enter: 0, exit: 0 };
+  Object.defineProperty(document, 'fullscreenElement', { get: () => fs, configurable: true });
+  Element.prototype.requestFullscreen = function () {
+    fs = this;
+    window.__fs.enter++;
+    document.dispatchEvent(new Event('fullscreenchange'));
+    return Promise.resolve();
+  };
+  document.exitFullscreen = () => {
+    fs = null;
+    window.__fs.exit++;
+    document.dispatchEvent(new Event('fullscreenchange'));
+    return Promise.resolve();
+  };
+};
+const activeInShadow = (page) => page.evaluate(() => {
+  const a = document.querySelector('game-term').shadowRoot.activeElement;
+  return a ? `${a.tagName.toLowerCase()}.${a.className}|${a.title || ''}` : '';
+});
 
 test.describe('keyboard and focus', () => {
   test('keys reach the program, Tab included; the program sees them in order', async ({ page }) => {
@@ -209,19 +242,15 @@ test('a program printing OSC 2 and BEL in a tight loop keeps host input handling
   expect(await page.evaluate(() => window.bells)).toBeGreaterThan(0);
 });
 
-test('Tab goes to the program; in Keyboard Lock fullscreen the Esc hold is off', async ({ page }) => {
+test('in Keyboard Lock fullscreen the Esc hold is off', async ({ page }) => {
   await open(page, { args: '["--kitty"]' }, {
     init: () => {
-      let fs = null;
-      Object.defineProperty(document, 'fullscreenElement', { get: () => fs, configurable: true });
-      Element.prototype.requestFullscreen = function () {
-        fs = this;
-        document.dispatchEvent(new Event('fullscreenchange'));
-        return Promise.resolve();
-      };
       Object.defineProperty(navigator, 'keyboard', { value: { lock: async () => { window.__locked = true; }, unlock: () => { window.__locked = false; } }, configurable: true });
     },
   });
+  await page.addInitScript(fsStub);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
   await focusGame(page);
   await page.evaluate(() => document.querySelector('game-term').fullscreen());
   await page.waitForFunction(() => window.__locked === true);
@@ -283,6 +312,104 @@ test('OSC 8 opens only on Ctrl/Cmd-click, with the URL shown; a plain click neve
   await page.keyboard.up(mod);
   await page.waitForFunction(() => window.__opened.length === 1);
   expect(await page.evaluate(() => window.__opened[0])).toEqual(['https://example.test/x', '_blank', 'noopener,noreferrer']);
+});
+
+test.describe('real input: focus and pointer', () => {
+  test('click-to-start (autoplay=click): focus set up on started: hint shown, gamepad polled', async ({ page }) => {
+    await open(page, { autoplay: 'click' }, {
+      wait: false,
+      init: () => {
+        window.__polls = 0;
+        navigator.getGamepads = () => { window.__polls++; return []; };
+      },
+    });
+    await page.mouse.click(300, 200); // the poster, a real click
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector('game-term').shadowRoot.querySelector('.hint').hidden, null, { timeout: 4000 });
+    expect(await inShadow(page, (el) => el.shadowRoot.querySelector('.hint').textContent)).toBe("Tab is the game's · hold Esc to leave");
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__polls)).toBeGreaterThan(3);
+    await page.keyboard.press('k'); // and keys flow with no further click
+    await waitLog(page, 'k');
+  });
+
+  test('after the program exits the card button has the focus, and Enter plays again', async ({ page }) => {
+    await open(page, {});
+    await focusGame(page);
+    await page.keyboard.press('q');
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'exited');
+    await page.waitForTimeout(150);
+    expect(await activeInShadow(page)).toBe('button.primary|');
+    expect(await page.evaluate(() => document.activeElement.tagName)).toBe('GAME-TERM');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.events.filter((x) => x === 'running').length === 2, null, { timeout: 15000 });
+  });
+
+  test('a real click on the toolbar fullscreen button leaves the keys with the game', async ({ page }) => {
+    await open(page, {}, { });
+    await page.addInitScript(fsStub);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+    await focusGame(page);
+    await realClick(page, '.toolbar button[title="Fullscreen"]');
+    await page.waitForFunction(() => window.__fs.enter === 1);
+    await page.keyboard.press('x');
+    await page.keyboard.press('ArrowUp');
+    await waitLog(page, 'x|\\x1b[A');
+  });
+
+  test('restart from the toolbar keeps fullscreen', async ({ page }) => {
+    await open(page, {});
+    await page.addInitScript(fsStub);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+    await focusGame(page);
+    await page.evaluate(() => document.querySelector('game-term').fullscreen());
+    await page.waitForFunction(() => window.__fs.enter === 1);
+    await realClick(page, '.toolbar button[title="Restart"]');
+    await page.waitForFunction(() => window.events.filter((x) => x === 'running').length === 2, null, { timeout: 15000 });
+    expect(await page.evaluate(() => window.__fs.exit)).toBe(0);
+    expect(await page.evaluate(() => document.fullscreenElement === document.querySelector('game-term'))).toBe(true);
+  });
+
+  test('a real click on "Play fullscreen" while the game has focus is not lost', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await open(page, { cols: '200', rows: '60' });
+    await page.addInitScript(fsStub);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden])')?.textContent.includes('Too small'));
+    await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.cap').focus());
+    await realClick(page, '.panel:not([hidden]) button');
+    await page.waitForFunction(() => window.__fs.enter === 1, null, { timeout: 3000 });
+  });
+
+  test('a drag released outside the box still sends the release', async ({ page }) => {
+    await open(page, { args: '["--mouse"]' });
+    await focusGame(page);
+    await page.mouse.move(100, 100);
+    await page.mouse.down();
+    await page.mouse.move(1200, 690, { steps: 4 }); // out of the box and past it
+    await page.mouse.up();
+    // the click that focused the game was the first press and release; the drag is the second pair
+    await page.waitForFunction(() => ((window.titles.at(-1) ?? '').match(/\\x1b\[<0;\d+;\d+m/g) ?? []).length === 2, null, { timeout: 5000 });
+    const got = await log(page);
+    expect(got.match(/\\x1b\[<0;\d+;\d+M/g)).toHaveLength(2);
+  });
+
+  test('a paste cut at PASTE_MAX shows the hint', async ({ page }) => {
+    await open(page, {});
+    await focusGame(page);
+    await page.evaluate(() => {
+      const cap = document.querySelector('game-term').shadowRoot.querySelector('.cap');
+      const dt = new DataTransfer();
+      dt.setData('text/plain', 'a'.repeat(1000100));
+      const paste = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(paste, 'clipboardData', { value: dt });
+      cap.dispatchEvent(paste);
+    });
+    await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.hint').textContent.includes('Paste was cut'));
+  });
 });
 
 test.describe('phone: Expand', () => {
