@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>game-term fixture</title>
+<style>body { margin: 0; padding: 12px; font: 14px system-ui; } game-term { max-width: 960px; }</style>
+<input id="before" aria-label="before">
+<div id="mount"></div>
+<input id="after" aria-label="after">
+<script type="module">
+  import '../../../src/host/game-term.mjs';
+  // ?attrs=<json of attributes> builds the element; specs may also create their own.
+  const q = new URLSearchParams(location.search);
+  window.__loaded = true;
+  window.keydowns = [];
+  window.addEventListener('keydown', (e) => window.keydowns.push({ key: e.key, prevented: e.defaultPrevented }));
+  const attrs = JSON.parse(q.get('attrs') || 'null');
+  if (attrs) {
+    const el = document.createElement('game-term');
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    document.querySelector('#mount').append(el);
+  }
+  window.titles = [];
+  window.events = [];
+  document.addEventListener('gt-title', (e) => window.titles.push(e.detail.title));
+  document.addEventListener('gt-state', (e) => window.events.push(e.detail.state));
+  document.addEventListener('gt-bell', () => (window.bells = (window.bells || 0) + 1));
+  window.ready = true;
+</script>

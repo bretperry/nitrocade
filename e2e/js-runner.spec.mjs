@@ -201,3 +201,82 @@ test('a missing program reports the real HTTP status', async ({ page }) => {
   const s = await state(page);
   expect(s.error).toMatchObject({ code: 'GT_LOAD_FAILED', why: 'the server answered 404.' });
 });
+
+test('the element runs the cli-kit-shaped app end to end: it draws, answers the kitty query, takes keys, exits', async ({ page }) => {
+  const attrs = encodeURIComponent(JSON.stringify({ src: '../js/clikit-entry.mjs', autoplay: 'now', cols: '80', rows: '24' }));
+  await page.goto(`/e2e/fixtures/host/index.html?attrs=${attrs}`);
+  await page.waitForFunction(() => window.ready && document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+  const rows = () => page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent);
+  await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('button[aria-pressed]').click());
+  await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent.includes('snake 80x24 args= key=none kitty=1'), null, { timeout: 8000 });
+  await page.locator('game-term').click({ position: { x: 100, y: 100 } });
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent.includes('key=up'), null, { timeout: 8000 });
+  expect(await rows()).toContain('row 1: snake 80x24');
+  expect(await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.box').classList.contains('has-frame'))).toBe(true);
+  await page.keyboard.press('q');
+  await page.waitForFunction(() => document.querySelector('game-term').state === 'exited');
+  expect(await page.evaluate(() => document.querySelector('game-term').exitCode)).toBe(0);
+  expect(await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden])').textContent)).toContain('exited (code 0)');
+});
+
+test('the host sends the JS resize event and the mode-2048 report when the grid changes', async ({ page }) => {
+  const attrs = encodeURIComponent(JSON.stringify({ src: '../js/keylog.mjs', autoplay: 'now', cols: '80', rows: '24', args: '["--resize"]' }));
+  await page.goto(`/e2e/fixtures/host/index.html?attrs=${attrs}`);
+  await page.waitForFunction(() => window.ready && document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+  await page.waitForFunction(() => window.titles.length > 0);
+  await page.evaluate(() => document.querySelector('game-term').setAttribute('cols', '100'));
+  await page.waitForFunction(() => (window.titles.at(-1) ?? '').includes('resize 100x24'), null, { timeout: 8000 });
+  const log = await page.evaluate(() => window.titles.at(-1));
+  expect(log).toContain('\\x1b[48;24;100;'); // the term screen's in-band report, on the reply path
+  expect(log.match(/resize 100x24/g)).toHaveLength(1); // one resize event per grid change
+});
+
+test('a WASI reactor runs through the element: COLUMNS/LINES at start, gt_tick per frame, keys echo, exit code', async ({ page }) => {
+  const attrs = encodeURIComponent(JSON.stringify({ src: '../wasi/reactor.wasm', autoplay: 'now', cols: '80', rows: '24' }));
+  await page.goto(`/e2e/fixtures/host/index.html?attrs=${attrs}`);
+  await page.waitForFunction(() => window.ready && document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+  await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('button[aria-pressed]').click());
+  const sr = () => page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent);
+  await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent.includes('size 80x24'), null, { timeout: 8000 });
+  await page.locator('game-term').click({ position: { x: 100, y: 100 } });
+  await page.waitForTimeout(500);
+  await page.keyboard.press('d');
+  await page.waitForFunction(() => /ticks \d+ dt \d+\.\d+/.test(document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent), null, { timeout: 8000 });
+  const m = /ticks (\d+) dt (\d+\.\d+)/.exec(await sr());
+  expect(Number(m[1])).toBeGreaterThan(5);
+  expect(Number(m[2])).toBeGreaterThan(5);
+  expect(Number(m[2])).toBeLessThan(100);
+  await page.keyboard.press('q');
+  await page.waitForFunction(() => document.querySelector('game-term').state === 'exited');
+  expect(await page.evaluate(() => document.querySelector('game-term').exitCode)).toBe(3);
+});
+
+test('a snake on the real cli-kit openScreen runs through the element with real key presses', async ({ page }) => {
+  const attrs = encodeURIComponent(JSON.stringify({ src: '../js/snake-clikit.mjs', autoplay: 'click', cols: '80', rows: '24' }));
+  await page.goto(`/e2e/fixtures/host/index.html?attrs=${attrs}`);
+  await page.waitForFunction(() => window.ready);
+  await page.mouse.click(300, 200); // a real click starts it
+  await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+  const box = await page.evaluate(() => {
+    const r = document.querySelector('game-term').shadowRoot.querySelector('button[aria-pressed]').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.move(box.x, box.y);
+  await page.mouse.click(box.x, box.y); // screen reader mode: the rows as text
+  const sr = () => page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent);
+  await page.waitForFunction(() => /row 1: snake score \d+ dir=right/.test(document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent), null, { timeout: 8000 });
+  await page.mouse.click(300, 300); // focus the game
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => /dir=down/.test(document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent), null, { timeout: 8000 });
+  const at = async () => /pos=(\d+),(\d+)/.exec(await sr()).slice(1).map(Number);
+  const [x0, y0] = await at();
+  await page.waitForFunction(([ox, oy]) => {
+    const m = /pos=(\d+),(\d+)/.exec(document.querySelector('game-term').shadowRoot.querySelector('.sr').textContent);
+    return m && (Number(m[2]) !== oy) && Number(m[1]) === ox;
+  }, [x0, y0], { timeout: 8000 }); // it moves down on its own, column fixed
+  expect(await sr()).toContain('arrows turn');
+  await page.keyboard.press('q');
+  await page.waitForFunction(() => document.querySelector('game-term').state === 'exited', null, { timeout: 8000 });
+  expect(await page.evaluate(() => document.querySelector('game-term').exitCode)).toBe(0);
+});

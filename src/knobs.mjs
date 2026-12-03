@@ -133,3 +133,31 @@ export const CRT = {
   flickerAt: 0.98, // fraction of the period where the dim step starts
   flickerOpacity: 0.93,
 };
+
+// ---- host element (src/host/) ----------------------------------------------------------------
+
+/** Loading longer than this adds "Still loading…" to the loading card, in ms. */
+export const STILL_LOADING_MS = 3000;
+
+/** The toolbar fades out after this long without pointer or key activity, in ms. */
+export const TOOLBAR_IDLE_MS = 1500;
+
+/** How long the first-focus hint ("Tab is the game's · hold Esc to leave") stays, in ms. */
+export const HINT_MS = 4000;
+
+/** How long the fullscreen "Hold Esc to exit" hint stays, in ms. */
+export const FS_HINT_MS = 2000;
+
+/** Screen reader mode mirrors the rows as text at most this often, in ms (4 Hz). */
+export const SR_MIRROR_MS = 250;
+
+/** Grid used for the poster's size when `cols` and `rows` are absent (the mockups' 80 x 24). */
+export const POSTER_COLS = 80;
+export const POSTER_ROWS = 24;
+
+/** A tick's dt (ms) is capped here so a stalled tab doesn't hand a reactor a huge step. */
+export const TICK_DT_MAX_MS = 100;
+
+/** Smallest and largest cell font a `font-size` attribute may ask for, in CSS px. */
+export const FONT_PX_MIN = 4;
+export const FONT_PX_MAX = 96;

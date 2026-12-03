@@ -17,7 +17,8 @@ const TYPES = {
 };
 
 createServer(async (req, res) => {
-  const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname));
+  const url = new URL(req.url, 'http://x');
+  const path = normalize(decodeURIComponent(url.pathname));
   const file = join(root, path);
   if (!file.startsWith(root + sep)) {
     res.writeHead(403).end();
@@ -25,7 +26,10 @@ createServer(async (req, res) => {
   }
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
+    const headers = { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' };
+    // ?csp=<policy> on an HTML page serves it with that Content-Security-Policy (e2e/fallback.spec.mjs).
+    if (extname(file) === '.html' && url.searchParams.has('csp')) headers['content-security-policy'] = url.searchParams.get('csp');
+    res.writeHead(200, headers);
     res.end(body);
   } catch {
     res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
