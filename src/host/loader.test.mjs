@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { loadProgram, scanImports, resolveSpecifier, programType } from './loader.mjs';
 
 const BASE = 'https://games.example/play/';
@@ -168,6 +169,15 @@ test('wasm by extension, by type, or by sniffing; a non-wasm .wasm is GT_BAD_PRO
   assert.equal((await loadProgram(`${BASE}text.mjs`, { fetch })).type, 'module');
   await assert.rejects(loadProgram(`${BASE}text.wasm`, { fetch }), (e) => e.code === 'GT_BAD_PROGRAM');
   await assert.rejects(loadProgram(`${BASE}x.mjs`, { fetch, type: 'exe' }), (e) => e.code === 'GT_BAD_PROGRAM' && /module or wasm/.test(e.why));
+});
+
+test("the runner's own graph loads with allowNonLiteral, and only with it", async () => {
+  const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+  const files = { '/src/runner/wasi.mjs': read('runner/wasi.mjs'), '/src/runner/js.mjs': read('runner/js.mjs'), '/src/knobs.mjs': read('knobs.mjs') };
+  const url = 'https://games.example/src/runner/wasi.mjs';
+  await badProgram(loadProgram(url, { fetch: site(files) }), /worked out at run time/);
+  const p = await loadProgram(url, { fetch: site(files), allowNonLiteral: true });
+  assert.deepEqual(p.modules.map((m) => new URL(m.url).pathname), ['/src/knobs.mjs', '/src/runner/js.mjs', '/src/runner/wasi.mjs']);
 });
 
 test('programType reads the type attribute first, then the extension', () => {

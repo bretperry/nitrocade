@@ -365,13 +365,14 @@ function tracker(onProgress) {
 
 /**
  * Loads a program. src must already be absolute and allowed (URL policy is the host's job).
- * Options: type ('module' | 'wasm' | null), fetch, signal, redirect (passed to fetch), onProgress({loaded, total}).
+ * Options: type ('module' | 'wasm' | null), fetch, signal, redirect (passed to fetch), onProgress({loaded, total}),
+ * allowNonLiteral (the runner's own modules only: they import() the blob URLs they make).
  * Resolves {type: 'module', entry, modules: [{url, text, imports: [{start, end, url}]}]}, deps listed
  * before the modules that import them, or {type: 'wasm', url, bytes}.
  * Rejects with a GtError (GT_LOAD_FAILED, GT_CORS, GT_BAD_PROGRAM), or with the signal's reason when aborted.
  */
 export async function loadProgram(src, opts = {}) {
-  const { type = null, signal, redirect = 'follow', onProgress } = opts;
+  const { type = null, signal, redirect = 'follow', onProgress, allowNonLiteral = false } = opts;
   const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
   const entry = new URL(src).href;
   const entryName = fileName(entry);
@@ -427,7 +428,7 @@ export async function loadProgram(src, opts = {}) {
     const text = decoder.decode(bytes);
     const { imports, nonLiteral } = scanImports(text);
     const name = fileName(url);
-    if (nonLiteral.length) {
+    if (nonLiteral.length && !allowNonLiteral) {
       throw gtError('GT_BAD_PROGRAM', `Couldn't load ${name}`,
         `${name} line ${lineOf(text, nonLiteral[0])} has an import() whose target is worked out at run time.`, BUNDLE_FIX);
     }

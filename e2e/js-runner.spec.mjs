@@ -77,8 +77,8 @@ test('an uncaught error with no listener ends the run as a crash naming the sour
   expect(s.exit).toBe(null);
   expect(s.crash.name).toBe('TypeError');
   expect(s.crash.message).toBe('bad thing');
-  expect(s.crash.stack).toContain('/e2e/fixtures/js/cases.mjs');
-  expect(s.crash.stack).not.toContain('blob:');
+  // The throwing line, under its source URL (the runner's own frames stay blob: URLs).
+  expect(s.crash.stack).toMatch(/\/e2e\/fixtures\/js\/cases\.mjs:44:/);
 });
 
 test('EventSource, Worker and SharedWorker are gone before the program runs', async ({ page }) => {

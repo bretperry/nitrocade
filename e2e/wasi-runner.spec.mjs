@@ -38,11 +38,12 @@ test('a reactor gets gt_tick once per frame with the frame time, and a mode-2048
   await page.waitForFunction(() => /ticks \d+ dt [\d.]+/.test(window.gt.out));
   const after = await state(page);
   const [, ticks, dt] = after.out.match(/ticks (\d+) dt ([\d.]+)/).map(Number);
-  // Every tick the harness sent before 'd' reached gt_tick once (at most a frame or two still queued).
-  expect(ticks).toBeGreaterThanOrEqual(before.ticksSent - 2);
+  // One gt_tick per tick sent; two ticks that queue behind each other merge into one call with the
+  // summed dt (frames drop, never queue), so allow a few merges.
+  expect(ticks).toBeGreaterThanOrEqual(Math.floor(before.ticksSent * 0.9));
   expect(ticks).toBeLessThanOrEqual(after.ticksSent);
   const frame = after.tickDtSum / after.ticksSent;
-  expect(Math.abs(dt - frame)).toBeLessThan(1.5);
+  expect(Math.abs(dt - frame)).toBeLessThan(Math.max(1, frame * 0.1));
   test.info().annotations.push({ type: 'display', description: `frame ${frame.toFixed(2)} ms, gt_tick dt ${dt} ms, ${ticks} ticks` });
   if (frame > 15 && frame < 18.5) expect(Math.abs(dt - 16.7)).toBeLessThan(1.5); // a 60 Hz display
 });

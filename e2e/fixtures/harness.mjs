@@ -39,7 +39,7 @@ gt.run = async ({ src, type = null, args = [], cols = 80, rows = 24, ticks = fal
   let runner;
   try {
     program = await loadProgram(new URL(src, location.href).href, { type });
-    runner = await loadProgram(runnerUrl(program.type), { type: 'module' });
+    runner = await loadProgram(runnerUrl(program.type), { type: 'module', allowNonLiteral: true });
   } catch (e) {
     gt.error = { code: e.code, message: e.message, why: e.why, fix: e.fix };
     return;
