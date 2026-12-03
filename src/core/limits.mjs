@@ -17,5 +17,18 @@ export const KITTY_STACK_MAX = 16;
 /** Live OSC 8 links at once; unused ids are reclaimed when the table fills. */
 export const LINKS_MAX = 4096;
 
+/**
+ * New-link requests between two reclaim scans of a full link table. A scan visits every cell,
+ * so spacing them keeps the cost per OSC 8 amortized; requests in between get no link.
+ */
+export const LINK_GC_EVERY = 2048;
+
+/** Largest grid the constructor and resize accept (the plan budgets 500x200). */
+export const MAX_COLS = 1000;
+export const MAX_ROWS = 500;
+
+/** Largest raw CSI parameter kept for echoing (DECRQM); it saturates here. */
+export const RAW_PARAM_MAX = 0x7fffffff;
+
 /** UTF-16 units kept in one cell's grapheme cluster; further joiners are dropped. */
 export const CLUSTER_MAX = 32;

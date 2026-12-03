@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { term, text, pos, dump } from "./testkit.mjs";
 import { ATTR, COLOR_PALETTE as PAL, COLOR_RGB as RGB, Screen } from "./screen.mjs";
 import * as P from "./profile.mjs";
-import { KITTY_STACK_MAX } from "./limits.mjs";
+import { KITTY_STACK_MAX, MAX_COLS, MAX_ROWS } from "./limits.mjs";
 
 const covered = new Set();
 function feature(id, fn) {
@@ -365,6 +365,60 @@ test("resize keeps the cursor row and reports the size", () => {
   assert.deepEqual(text(s), ["c", "d", ""], "a wide char cut at the edge is blanked");
   assert.throws(() => s.resize(0, 3), RangeError);
   assert.throws(() => new Screen({ cols: 0, rows: 1 }), RangeError);
+});
+
+test("bad sizes throw RangeError and leave the screen untouched", () => {
+  const s = term(4, 2, { scrollback: 3 });
+  s.write("ab\r\ncd");
+  const before = dump(s);
+  for (const [c, r, w, h] of [[3, 2.5], [Infinity, 3], [1.5, 2], [3, 1e10], [1e10, 3], [NaN, 2], [3, -1], ["3", 2], [MAX_COLS + 1, 2], [3, MAX_ROWS + 1], [3, 2, -1, 0], [3, 2, 0, 0.5]]) {
+    assert.throws(() => s.resize(c, r, w, h), RangeError, `${c}x${r} ${w}x${h}`);
+    if (w === undefined) assert.throws(() => new Screen({ cols: c, rows: r }), RangeError);
+  }
+  assert.deepStrictEqual(dump(s), before);
+  s.resize(MAX_COLS, MAX_ROWS);
+  assert.equal(s.lines.length, MAX_ROWS);
+});
+
+test("scrollback rows read at the current width after a resize", () => {
+  const s = term(6, 2, { scrollback: 5 });
+  s.write("abcdef\r\n\n\n");
+  s.resize(10, 2);
+  const row = s.scrollbackLine(0);
+  assert.equal(row.cols, 10);
+  assert.deepEqual([...Array(10).keys()].map((x) => row.text(x)).join(""), "abcdef    ");
+  s.resize(3, 2);
+  assert.equal(s.scrollbackLine(0).text(2), "c");
+  assert.equal(s.scrollbackLine(0).cols, 3);
+});
+
+test("a cluster that widens at the last column moves to the next line, as width() counts it", () => {
+  const s = term(4, 2);
+  s.write("abc❤️");
+  assert.deepEqual(text(s), ["abc", "❤️"]);
+  assert.deepEqual(pos(s), [3, 2]);
+  assert.equal(s.lines[0].wrapped, true);
+  const n = term(4, 2);
+  n.write("\x1b[?7labc❤️");
+  assert.deepEqual(text(n)[0], "abc❤️", "no autowrap: it stays one column");
+});
+
+test("DECRQM echoes the number sent and reports 1048 by saved state", () => {
+  const s = term(10, 2);
+  s.write("\x1b[?70000$p\x1b[?99999999999$p\x1b[70000$p\x1b[?1048$p\x1b7\x1b[?1048$p");
+  assert.deepEqual(s.out.replies, ["\x1b[?70000;0$y", "\x1b[70000;0$y", "\x1b[?1048;2$y", "\x1b[?1048;1$y"]);
+});
+
+test("titles drop control and bidi characters", () => {
+  const s = term(10, 2);
+  s.write("\x1b]2;a\u0085b‮c⁦d⁩e\u009bf\x1b\\");
+  assert.deepEqual(s.out.titles, ["abcdef"]);
+});
+
+test("REP after a combining mark repeats the base character", () => {
+  const s = term(10, 2);
+  s.write("é\x1b[2b");
+  assert.deepEqual(text(s)[0], "éee");
 });
 
 test("bell", () => {

@@ -13,9 +13,9 @@
 // Coordinates are 0-based inside; replies are 1-based as the protocol says.
 
 import { createParser } from "./vt.mjs";
-import { cpWidth, graphemeWidth, joinsCluster } from "./width.mjs";
+import { cpWidth, graphemeWidth, joinsCluster, plainCp } from "./width.mjs";
 import * as P from "./profile.mjs";
-import { KITTY_STACK_MAX, LINKS_MAX, CLUSTER_MAX } from "./limits.mjs";
+import { KITTY_STACK_MAX, LINKS_MAX, LINK_GC_EVERY, CLUSTER_MAX, MAX_COLS, MAX_ROWS, PARAM_MAX, RAW_PARAM_MAX } from "./limits.mjs";
 
 export const ATTR = {
   BOLD: 0x1,
@@ -32,6 +32,17 @@ export const ATTR = {
   CLUSTER: 0x2000,
 };
 const PEN_MASK = 0x7ff; // style bits a pen may carry
+// Drops C0, DEL, C1, and bidi embeddings, overrides (U+202A-E), and isolates (U+2066-9) from a
+// title, so it can't carry controls or reorder the text around it.
+function cleanTitle(s) {
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) continue;
+    out += ch;
+  }
+  return out;
+}
 const SHAPE = ATTR.WIDE | ATTR.SPACER | ATTR.CLUSTER;
 
 export const COLOR_PALETTE = 1 << 24;
@@ -117,6 +128,18 @@ const defaultTabs = (cols) => {
 
 const noop = () => {};
 
+const isCount = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
+
+// Throws before anything changes when a size is not whole cells within the caps.
+function checkSize(cols, rows, widthPx, heightPx) {
+  if (!isCount(cols, MAX_COLS) || !isCount(rows, MAX_ROWS)) {
+    throw new RangeError(`screen size ${cols}x${rows}: cols must be an integer 1-${MAX_COLS}, rows 1-${MAX_ROWS}`);
+  }
+  if (!isCount(widthPx + 1, PARAM_MAX + 1) || !isCount(heightPx + 1, PARAM_MAX + 1)) {
+    throw new RangeError(`pixel size ${widthPx}x${heightPx}: must be integers 0-${PARAM_MAX}`);
+  }
+}
+
 export class Screen {
   /**
    * @param {object} o
@@ -129,7 +152,7 @@ export class Screen {
    * @param {() => void} [o.onBell]
    */
   constructor({ cols, rows, scrollback = 0, version = "0.0.0", onReply = noop, onTitle = noop, onBell = noop }) {
-    if (!(cols >= 1 && rows >= 1)) throw new RangeError(`screen size ${cols}x${rows}: needs at least 1x1`);
+    checkSize(cols, rows, 0, 0);
     this.cols = cols;
     this.rows = rows;
     this.scrollbackMax = Math.max(0, scrollback | 0);
@@ -192,9 +215,12 @@ export class Screen {
     this.links = [""]; // id → URL; id 0 is no link
     this.linkKeys = new Map(); // id param + URL → id
     this.freeLinks = [];
+    this.linkRequests = LINK_GC_EVERY; // new-link requests since the last scan
     this.lastX = 0;
     this.lastY = 0;
-    this.lastCp = 0;
+    this.lastCp = 0; // last codepoint printed or joined
+    this.lastBase = 0; // first codepoint of the last cell printed (what REP repeats)
+    this.lastPlain = true; // plainCp(lastCp)
     this.joinOk = false; // the previous call printed a cell a codepoint may join
     this.modeSeq = (this.modeSeq ?? 0) + 1; // bumps when an input-relevant mode changes
     this.damage.fill(1);
@@ -207,9 +233,12 @@ export class Screen {
     return this.sbCount;
   }
 
-  /** Scrollback line i, 0 = oldest. */
+  /** Scrollback line i, 0 = oldest, cut or padded to the current width (on first read after a resize). */
   scrollbackLine(i) {
-    return this.sb[(this.sbHead + i) % this.scrollbackMax];
+    const k = (this.sbHead + i) % this.scrollbackMax;
+    let row = this.sb[k];
+    if (row.cols !== this.cols) this.sb[k] = row = resizeRow(row, this.cols);
+    return row;
   }
 
   // Pushes row into scrollback; returns a row to reuse (the evicted one) or null.
@@ -318,10 +347,12 @@ export class Screen {
   // ---- printing ---------------------------------------------------------------------------
 
   printAscii(buf, i, end) {
+    if (this.joinOk && !this.lastPlain) this.print(buf[i++]); // may join (after a Prepend, say)
     if (this.modes.insert) {
       for (; i < end; i++) this.print(buf[i]);
       return;
     }
+    if (i >= end) return;
     const cols = this.cols;
     const autowrap = this.modes.autowrap;
     const { fg, bg, attr, link } = this;
@@ -349,12 +380,13 @@ export class Screen {
     this.x = x;
     this.lastX = lx;
     this.lastY = this.y;
-    this.lastCp = buf[end - 1];
+    this.lastCp = this.lastBase = buf[end - 1];
+    this.lastPlain = true;
     this.joinOk = true;
   }
 
   print(cp) {
-    if (cp >= 0x300 && this.joinOk && this.join(cp)) return; // nothing below U+0300 joins
+    if (this.joinOk && !(this.lastPlain && plainCp(cp)) && this.join(cp)) return;
     const w = cpWidth(cp);
     if (w === 0) return;
     const cols = this.cols;
@@ -383,7 +415,8 @@ export class Screen {
     this.damage[this.y] = 1;
     this.lastX = x;
     this.lastY = this.y;
-    this.lastCp = cp;
+    this.lastCp = this.lastBase = cp;
+    this.lastPlain = plainCp(cp);
     this.joinOk = true;
     this.advance(x + w);
   }
@@ -407,22 +440,58 @@ export class Screen {
     const old = a & ATTR.CLUSTER ? row.clusters.get(x) : String.fromCodePoint(row.cp[x]);
     if (!joinsCluster(this.lastCp, cp, old)) return false;
     this.lastCp = cp;
+    this.lastPlain = plainCp(cp);
     if (old.length >= CLUSTER_MAX) return true; // over the cap: the joiner is dropped
     const s = old + String.fromCodePoint(cp);
-    (row.clusters ??= new Map()).set(x, s);
-    row.attr[x] = a | ATTR.CLUSTER;
     this.damage[this.lastY] = 1;
-    if (!(a & ATTR.WIDE) && x + 1 < this.cols && graphemeWidth(s) === 2) {
-      this.clearForWrite(row, x + 1);
-      row.attr[x] |= ATTR.WIDE;
-      row.cp[x + 1] = 0;
-      row.fg[x + 1] = row.fg[x];
-      row.bg[x + 1] = row.bg[x];
-      row.attr[x + 1] = ATTR.SPACER;
-      row.link[x + 1] = row.link[x];
-      if (this.y === this.lastY && !this.wrapPending) this.advance(x + 2);
+    if (a & ATTR.WIDE || graphemeWidth(s) < 2) {
+      (row.clusters ??= new Map()).set(x, s);
+      row.attr[x] = a | ATTR.CLUSTER;
+      return true;
     }
+    // The cluster widens to 2 columns.
+    if (x + 1 < this.cols) {
+      this.putWide(row, x, s, row.cp[x], row.fg[x], row.bg[x], a & PEN_MASK, row.link[x]);
+      if (this.y === this.lastY) this.advance(x + 2);
+      return true;
+    }
+    if (!this.modes.autowrap || this.cols < 2) {
+      (row.clusters ??= new Map()).set(x, s); // no room and no wrap: stays 1 column
+      row.attr[x] = a | ATTR.CLUSTER;
+      return true;
+    }
+    // At the last column: move it to the next line, as a wide char that doesn't fit would.
+    const base = row.cp[x];
+    const fg = row.fg[x];
+    const bg = row.bg[x];
+    const link = row.link[x];
+    blankCell(row, x);
+    this.x = x;
+    this.wrap();
+    const next = this.lines[this.y];
+    this.putWide(next, 0, s, base, fg, bg, a & PEN_MASK, link);
+    this.damage[this.y] = 1;
+    this.lastX = 0;
+    this.lastY = this.y;
+    this.advance(2);
     return true;
+  }
+
+  // Writes cluster s as a wide head at x and its spacer at x + 1 (x + 1 < cols).
+  putWide(row, x, s, base, fg, bg, attr, link) {
+    this.clearForWrite(row, x + 1);
+    if (row.attr[x] & ATTR.CLUSTER) row.clusters.delete(x);
+    row.cp[x] = base;
+    row.fg[x] = fg;
+    row.bg[x] = bg;
+    row.attr[x] = attr | ATTR.WIDE | ATTR.CLUSTER;
+    row.link[x] = link;
+    (row.clusters ??= new Map()).set(x, s);
+    row.cp[x + 1] = 0;
+    row.fg[x + 1] = fg;
+    row.bg[x + 1] = bg;
+    row.attr[x + 1] = ATTR.SPACER;
+    row.link[x + 1] = link;
   }
 
   // ---- C0 ---------------------------------------------------------------------------------
@@ -568,8 +637,9 @@ export class Screen {
     const code = semi < 0 ? s : s.slice(0, semi);
     const rest = semi < 0 ? "" : s.slice(semi + 1);
     if (code === "0" || code === "2") {
-      this.title = rest;
-      this.onTitle(rest);
+      const title = cleanTitle(rest);
+      this.title = title;
+      this.onTitle(title);
     } else if (code === "8") {
       const semi2 = rest.indexOf(";");
       if (semi2 < 0) return;
@@ -598,12 +668,17 @@ export class Screen {
     this.link = n;
   }
 
+  // A free id, or 0 when the table is full. A full table is scanned for unused ids at most once
+  // per LINK_GC_EVERY requests, so live links filling it can't make each OSC 8 scan the grid.
   allocLink() {
+    this.linkRequests++;
     if (this.freeLinks.length) return this.freeLinks.pop();
     if (this.links.length <= LINKS_MAX) {
       this.links.push("");
       return this.links.length - 1;
     }
+    if (this.linkRequests < LINK_GC_EVERY) return 0;
+    this.linkRequests = 0;
     this.collectLinks();
     return this.freeLinks.pop() ?? 0;
   }
@@ -616,7 +691,7 @@ export class Screen {
     };
     this.main.lines.forEach(mark);
     this.alt.lines.forEach(mark);
-    for (let i = 0; i < this.sbCount; i++) mark(this.scrollbackLine(i));
+    for (let i = 0; i < this.sbCount; i++) mark(this.sb[(this.sbHead + i) % this.scrollbackMax]);
     used[this.link] = 1;
     for (const b of [this.main, this.alt]) if (b.saved) used[b.saved.link] = 1;
     for (const [key, id] of this.linkKeys) {
@@ -774,9 +849,11 @@ export class Screen {
       return;
     }
     if (inter === 0x24 && final === 0x70) {
-      // CSI [?] Ps $ p DECRQM
-      if (prefix === 0x3f) this.onReply(P.decrqmReply(p0, true, this.decModeState(p0)));
-      else if (prefix === 0) this.onReply(P.decrqmReply(p0, false, p0 === 4 ? (this.modes.insert ? 1 : 2) : 0));
+      // CSI [?] Ps $ p DECRQM: echoes the mode number as sent; one too big to echo gets no reply
+      const mode = n > 0 ? this.parser.rawParam(0) : 0;
+      if (mode === RAW_PARAM_MAX) return;
+      if (prefix === 0x3f) this.onReply(P.decrqmReply(mode, true, mode > PARAM_MAX ? 0 : this.decModeState(mode)));
+      else if (prefix === 0) this.onReply(P.decrqmReply(mode, false, mode === 4 ? (this.modes.insert ? 1 : 2) : 0));
     }
   }
 
@@ -904,9 +981,9 @@ export class Screen {
     this.wrapPending = false;
   }
 
-  // REP: repeats the last printed character, at most a screenful.
+  // REP: repeats the last printed character (its base, not a joined mark), at most a screenful.
   repeat(n) {
-    const cp = this.lastCp;
+    const cp = this.lastBase;
     if (cp < 0x20) return;
     n = Math.min(n, this.cols * this.rows);
     for (let i = 0; i < n; i++) {
@@ -1072,7 +1149,7 @@ export class Screen {
       case 47:
       case 1047:
       case 1049: return s(this.altActive);
-      case 1048: return 2;
+      case 1048: return s(this.buf.saved !== null); // set while a cursor is saved (as xterm)
       case 1000:
       case 1002:
       case 1003: return s(m.mouse === mode);
@@ -1154,7 +1231,7 @@ export class Screen {
    * screen) so the cursor stays on screen. Sends the mode-2048 report when that mode is on.
    */
   resize(cols, rows, widthPx = 0, heightPx = 0) {
-    if (!(cols >= 1 && rows >= 1)) throw new RangeError(`screen size ${cols}x${rows}: needs at least 1x1`);
+    checkSize(cols, rows, widthPx, heightPx);
     const oldRows = this.rows;
     for (const b of [this.main, this.alt]) {
       const isMain = b === this.main;

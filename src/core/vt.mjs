@@ -22,7 +22,7 @@
 // - DCS, SOS, PM, and APC strings are swallowed whole: nothing in the profile reads them.
 // - DEL is ignored in every state.
 
-import { MAX_PARAMS, PARAM_MAX, OSC_MAX } from "./limits.mjs";
+import { MAX_PARAMS, PARAM_MAX, RAW_PARAM_MAX, OSC_MAX } from "./limits.mjs";
 
 const GROUND = 0;
 const ESCAPE = 1;
@@ -50,6 +50,7 @@ export function createParser(sink) {
 
   // CSI and escape collection
   const params = new Int32Array(MAX_PARAMS);
+  const raw = new Int32Array(MAX_PARAMS); // unclamped up to RAW_PARAM_MAX, for echoing
   const subs = new Uint8Array(MAX_PARAMS);
   let nParams = 0; // index of the parameter being built
   let seen = false; // any parameter byte seen
@@ -65,6 +66,7 @@ export function createParser(sink) {
   function clear() {
     nParams = 0;
     params[0] = 0;
+    raw[0] = 0;
     subs[0] = 0;
     seen = false;
     prefix = 0;
@@ -103,6 +105,7 @@ export function createParser(sink) {
       if (nParams < MAX_PARAMS - 1) {
         nParams++;
         params[nParams] = 0;
+        raw[nParams] = 0;
         subs[nParams] = b === 0x3a ? 1 : 0;
       } else {
         nParams = MAX_PARAMS; // overflow: later digits and separators are dropped
@@ -110,8 +113,9 @@ export function createParser(sink) {
       return;
     }
     if (nParams >= MAX_PARAMS) return;
-    const v = params[nParams] * 10 + (b - 0x30);
-    params[nParams] = v > PARAM_MAX ? PARAM_MAX : v;
+    const r = raw[nParams] * 10 + (b - 0x30);
+    raw[nParams] = r > RAW_PARAM_MAX ? RAW_PARAM_MAX : r;
+    params[nParams] = r > PARAM_MAX ? PARAM_MAX : r;
   }
 
   // One decoded codepoint >= 0x80.
@@ -278,6 +282,10 @@ export function createParser(sink) {
   return {
     write,
     reset,
+    /** Parameter i of the sequence being dispatched, unclamped up to RAW_PARAM_MAX. */
+    rawParam(i) {
+      return raw[i];
+    },
     get state() {
       return state;
     },

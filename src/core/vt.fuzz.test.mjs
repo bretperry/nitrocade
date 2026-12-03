@@ -67,6 +67,17 @@ test("hostile inputs stay bounded", { timeout: 60000 }, () => {
   s.write(`\x1b[${"9".repeat(100000)}A`); // huge param
   assertBounded(s, "params");
 
+  // a table full of live links: one linked cell each, none scrolled away
+  const full = term(100, 50);
+  for (let i = 0; i < LINKS_MAX; i++) full.write(`\x1b]8;;https://live.example/${i}\x1b\\L`);
+  full.write("\x1b]8;;\x1b\\");
+  assert.equal(full.links.length, LINKS_MAX + 1, "table full");
+  const t0 = performance.now();
+  for (let i = 0; i < 2000; i++) full.write(`\x1b[50;1H\x1b]8;;https://new.example/${i}\x1b\\N\x1b]8;;\x1b\\`);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 1000, `2000 OSC 8s on a full table took ${ms.toFixed(0)} ms`);
+  assertBounded(full, "full link table");
+
   s.write("e");
   s.write(big("́", 100000)); // endless combining marks on one cell
   assertBounded(s, "combining");

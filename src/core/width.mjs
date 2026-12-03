@@ -1,8 +1,8 @@
 // Display width of text, copied from cli-kit render.mjs so a cli-kit program and this terminal
 // agree on how many columns a string takes. Adds the per-codepoint pieces the screen needs to
-// build grapheme clusters as bytes arrive: cpWidth (one codepoint alone) and joinsCluster (does a
-// codepoint extend the cell just printed).
-// Uses: Intl.Segmenter for grapheme clusters (width only).
+// build grapheme clusters as bytes arrive: cpWidth (one codepoint alone), plainCp (a codepoint
+// with no joining role), and joinsCluster (does a codepoint extend the cell just printed).
+// Uses: Intl.Segmenter for grapheme clusters, the same one width() uses.
 
 const ANSI = /\x1b\[[0-9;?<]*[ -/]*[@-~]/g;
 const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -41,40 +41,66 @@ export function width(s) {
   return w;
 }
 
-// cpWidth cache: 0 = not computed yet, else width + 1. Covers the BMP and SMP; rarer planes compute.
+// Caches cover the BMP and SMP; rarer planes compute each time.
 const CACHE_SIZE = 0x20000;
-const cache = new Uint8Array(CACHE_SIZE);
+const widthCache = new Uint8Array(CACHE_SIZE); // 0 = not computed, else width + 1
+const plainCache = new Uint8Array(CACHE_SIZE); // 0 = not computed, 1 plain, 2 not
 
-/** Columns one codepoint takes when it starts a cell: 0 (drop it), 1, or 2. */
+/**
+ * Columns one codepoint takes when it starts a cell: 0 (drop it), 1, or 2. Same as
+ * graphemeWidth of the codepoint alone, except a lone zero-width codepoint (a variation
+ * selector included) is 0.
+ */
 export function cpWidth(cp) {
   if (cp < 0x7f) return cp < 0x20 ? 0 : 1;
   if (cp < CACHE_SIZE) {
-    const c = cache[cp];
+    const c = widthCache[cp];
     if (c !== 0) return c - 1;
     const w = zero(cp) ? 0 : graphemeWidth(String.fromCodePoint(cp));
-    cache[cp] = w + 1;
+    widthCache[cp] = w + 1;
     return w;
   }
   return zero(cp) ? 0 : graphemeWidth(String.fromCodePoint(cp));
 }
 
-const EXTEND = /[\p{Grapheme_Extend}\p{Mc}\p{Emoji_Modifier}‌‍]/u;
-const PICTO = /\p{Extended_Pictographic}/u;
-const RI = /\p{Regional_Indicator}/u;
+// One grapheme? The rules that join across codepoints (GB9c Indic conjuncts, GB11 ZWJ, GB12/13
+// flags) look back only within the cluster, so segmenting cluster + cp decides a join exactly as
+// width() would for the whole text.
+function oneSegment(s) {
+  const it = seg.segment(s)[Symbol.iterator]();
+  it.next();
+  return it.next().done;
+}
+
+const isHangul = (cp) =>
+  (cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0xa960 && cp <= 0xa97c) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xd7b0 && cp <= 0xd7fb);
+const isRI = (cp) => cp >= 0x1f1e6 && cp <= 0x1f1ff;
 
 /**
- * Whether cp joins the cluster just printed (a subset of UAX #29: extend and spacing marks,
- * emoji modifiers, ZWJ sequences, regional-indicator pairs). Depends only on what came before,
- * so the result is the same however the bytes are chunked.
+ * A codepoint with no joining role on either side (Grapheme_Cluster_Break Other or Control):
+ * no rule joins it to a neighbor that also has none, so two plain codepoints in a row always
+ * split and the screen skips the segmenter for them. Hangul jamo and regional indicators join
+ * only each other, so they are never plain.
+ */
+export function plainCp(cp) {
+  if (cp < 0x7f) return true;
+  const c = cp < CACHE_SIZE ? plainCache[cp] : 0;
+  if (c !== 0) return c === 1;
+  const ch = String.fromCodePoint(cp);
+  const plain = !isHangul(cp) && !isRI(cp) && !oneSegment(`a${ch}`) && !oneSegment(`${ch}a`);
+  if (cp < CACHE_SIZE) plainCache[cp] = plain ? 1 : 2;
+  return plain;
+}
+
+/**
+ * Whether cp joins the cluster just printed, by the Intl.Segmenter rules width() uses, so the
+ * screen's columns equal width() for the same text. Depends only on what came before, so the
+ * result is the same however the bytes are chunked.
  * @param {number} prevCp the last codepoint of the cluster
  * @param {number} cp the codepoint arriving now
  * @param {string} cluster the cluster so far
  */
 export function joinsCluster(prevCp, cp, cluster) {
-  if (cp < 0x300) return false;
-  const ch = String.fromCodePoint(cp);
-  if (EXTEND.test(ch)) return true;
-  if (prevCp === 0x200d) return PICTO.test(ch);
-  if (RI.test(ch)) return cluster.length === 2 && RI.test(cluster);
-  return false;
+  if (plainCp(prevCp) && plainCp(cp)) return false;
+  return oneSegment(cluster + String.fromCodePoint(cp));
 }
