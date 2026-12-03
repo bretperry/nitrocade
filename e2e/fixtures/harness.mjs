@@ -21,7 +21,19 @@ const gt = {
   ticksSent: 0,
   tickDtSum: 0,
   mode2048: false,
+  dropped: 0,
+  forged: [],
 };
+
+/** Which of names a plain blob worker (no runner, no lockdown) can reach in this engine. */
+gt.probeGlobals = (names) => new Promise((resolve) => {
+  const src = `postMessage(${JSON.stringify(names)}.filter((n) => typeof self[n] !== 'undefined'));`;
+  const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+  w.onmessage = (e) => {
+    w.terminate();
+    resolve(e.data);
+  };
+});
 window.gt = gt;
 
 let worker = null;
@@ -51,14 +63,21 @@ gt.run = async ({ src, type = null, args = [], cols = 80, rows = 24, ticks = fal
   keys = hostIn.port1;
   replies = termIn.port1;
   const decoder = new TextDecoder();
+  const token = crypto.randomUUID();
   output.port1.onmessage = (e) => {
     gt.out += decoder.decode(e.data.data, { stream: true });
     const on = gt.out.lastIndexOf('\x1b[?2048h');
     gt.mode2048 = on >= 0 && on > gt.out.lastIndexOf('\x1b[?2048l');
+    replies.postMessage({ t: 'ack', n: e.data.data.length }); // as the term worker does once applied
   };
   control.port1.onmessage = (e) => {
     const m = e.data;
+    if (m?.token !== token) {
+      gt.forged.push(m);
+      return;
+    }
     gt.messages.push(m.t);
+    if (m.t === 'dropped') gt.dropped += m.bytes;
     if (m.t === 'started') gt.started = true;
     else if (m.t === 'stderr') gt.stderr += new TextDecoder().decode(m.data);
     else if (m.t === 'exit') {
@@ -82,6 +101,7 @@ gt.run = async ({ src, type = null, args = [], cols = 80, rows = 24, ticks = fal
   if (program.type === 'wasm') transfer.push(program.bytes.buffer);
   worker.postMessage({
     runId: 1,
+    token,
     name,
     args,
     env: { TERM: 'xterm-256color', COLORTERM: 'truecolor', GAME_TERM: '0.0.0', ...env },

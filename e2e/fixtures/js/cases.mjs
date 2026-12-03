@@ -44,9 +44,46 @@ export default async function main(io, args) {
         throw new TypeError('bad thing');
       }, 0);
       return pending();
-    case 'locked':
-      say(`locked ${typeof EventSource} ${typeof Worker} ${typeof SharedWorker}`);
+    case 'locked': {
+      const names = JSON.parse(args[1]);
+      say(`locked ${JSON.stringify(Object.fromEntries(names.map((n) => [n, typeof self[n]])))}`);
       return 0;
+    }
+    case 'close':
+      io.proc.on('exit', (code) => say(`exit-listener ${code}`));
+      self.close();
+      say('after close');
+      return pending();
+    case 'hook': {
+      // Tries to capture the runner's ports by hooking postMessage, then forge an error to the host.
+      const original = MessagePort.prototype.postMessage;
+      let captured = null;
+      MessagePort.prototype.postMessage = function (...a) {
+        captured ??= this;
+        return Reflect.apply(original, this, a);
+      };
+      say('hooked');
+      io.setTimeout(() => {
+        say(`captured ${captured ? 'yes' : 'no'}`);
+        captured?.postMessage({ t: 'error', runId: 1, code: 'GT_FORGED', why: 'forged', fix: 'forged' });
+      }, 50);
+      return pending();
+    }
+    case 'flood': {
+      const kib = 'x'.repeat(1023) + '\n';
+      const until = performance.now() + 1500;
+      while (performance.now() < until) io.stdout.write(kib);
+      say('flood done');
+      return 0;
+    }
+    case 'global-timer': {
+      let n = 0;
+      const iv = setInterval(() => {
+        say(`tick ${++n}`);
+        if (n === 3) clearInterval(iv);
+      }, 20);
+      return undefined;
+    }
     case 'idle':
       io.stdin.on('data', (b) => {
         const s = new TextDecoder().decode(b);

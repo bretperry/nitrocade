@@ -11,12 +11,20 @@ importers:
       '@playwright/test':
         specifier: 1.49.1
         version: 1.49.1
+      acorn:
+        specifier: 8.14.0
+        version: 8.14.0
 
 packages:
 
   '@playwright/test@1.49.1':
     resolution: {integrity: sha512-Ky+BVzPz8pL6PQxHqNRW1k3mIyv933LML7HktS8uik0bUXNCdPhoS/kLihiO1tMf/egaJb4IutXd7UywvXEW+g==}
     engines: {node: '>=18'}
+    hasBin: true
+
+  acorn@8.14.0:
+    resolution: {integrity: sha512-cl669nCJTZBsL97OF4kUQm5g5hC2uihk0NxY3WENAC0TYdILVkAyHymAntgxGkl7K+t0cXIrH5siy5S4XkFycA==}
+    engines: {node: '>=0.4.0'}
     hasBin: true
 
   fsevents@2.3.2:
@@ -39,6 +47,8 @@ snapshots:
   '@playwright/test@1.49.1':
     dependencies:
       playwright: 1.49.1
+
+  acorn@8.14.0: {}
 
   fsevents@2.3.2:
     optional: true

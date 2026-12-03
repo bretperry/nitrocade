@@ -42,10 +42,13 @@ test('a reactor gets gt_tick once per frame with the frame time, and a mode-2048
   // summed dt (frames drop, never queue), so allow a few merges.
   expect(ticks).toBeGreaterThanOrEqual(Math.floor(before.ticksSent * 0.9));
   expect(ticks).toBeLessThanOrEqual(after.ticksSent);
+  // dt is the display's frame time: within 10% of the nearest standard refresh rate to the measured one.
   const frame = after.tickDtSum / after.ticksSent;
-  expect(Math.abs(dt - frame)).toBeLessThan(Math.max(1, frame * 0.1));
-  test.info().annotations.push({ type: 'display', description: `frame ${frame.toFixed(2)} ms, gt_tick dt ${dt} ms, ${ticks} ticks` });
-  if (frame > 15 && frame < 18.5) expect(Math.abs(dt - 16.7)).toBeLessThan(1.5); // a 60 Hz display
+  const hz = [30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240].reduce((a, b) => (Math.abs(1000 / b - frame) < Math.abs(1000 / a - frame) ? b : a));
+  const nominal = 1000 / hz;
+  test.info().annotations.push({ type: 'display', description: `${hz} Hz: frame ${frame.toFixed(2)} ms, gt_tick dt ${dt} ms, ${ticks} ticks` });
+  expect(Math.abs(frame - nominal)).toBeLessThan(nominal * 0.1);
+  expect(Math.abs(dt - nominal)).toBeLessThan(nominal * 0.1);
 });
 
 test('an Asyncify command sees COLUMNS/LINES and args, echoes keys, sleeps, and exits with its code', async ({ page }) => {

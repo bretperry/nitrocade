@@ -12,7 +12,7 @@
 import { channel, lockdown, describeError, exitCode } from './js.mjs';
 import { ASYNCIFY_DATA_BYTES, STDIN_HELD_MAX } from '../knobs.mjs';
 
-export const ERRNO = { SUCCESS: 0, AGAIN: 6, BADF: 8, INVAL: 28, NOSYS: 52, SPIPE: 70 };
+export const ERRNO = { SUCCESS: 0, AGAIN: 6, BADF: 8, FAULT: 21, INVAL: 28, NOSYS: 52, SPIPE: 70 };
 const FILETYPE_CHARACTER_DEVICE = 2;
 const FDFLAGS_NONBLOCK = 4;
 // fd_read | fd_fdstat_set_flags | fd_write | poll_fd_readwrite: no seek or tell, so isatty() is true.
@@ -253,6 +253,9 @@ export function createWasi({ args, env, stdin, ch, mode }) {
     fd_tell: (fd) => (isTty(fd) ? ERRNO.SPIPE : ERRNO.BADF),
     sched_yield: () => ERRNO.SUCCESS,
     random_get(ptr, len) {
+      ptr >>>= 0; // wasm i32s arrive signed; these are an unsigned address and size
+      len >>>= 0;
+      if (ptr + len > memory.buffer.byteLength) return ERRNO.FAULT;
       for (let at = 0; at < len; at += PAGE) crypto.getRandomValues(new Uint8Array(memory.buffer, ptr + at, Math.min(PAGE, len - at)));
       return ERRNO.SUCCESS;
     },
@@ -285,6 +288,7 @@ export function createWasi({ args, env, stdin, ch, mode }) {
   });
 
   return {
+    impl, // the raw functions, for tests
     /** The import object for module: every preview1 function it imports; unknown ones return ENOSYS. */
     imports(module) {
       const wrap = mode === 'asyncify' ? viaAsyncify : mode === 'blocking' ? viaJspi : (op) => op;
@@ -348,7 +352,7 @@ function ticker(call) {
 /** Runs a WASI program in this worker. scope is the worker global. */
 export async function run(scope, init) {
   const ch = channel(init);
-  const left = lockdown(scope);
+  const left = lockdown(scope, () => ch.exit(0));
   if (left.length) {
     ch.crash({ name: 'Error', message: `the sandbox couldn't remove ${left.join(', ')}`, stack: '' });
     return;

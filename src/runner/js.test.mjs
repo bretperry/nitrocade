@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createIo, channel, linkModules, lockdown, workerSource, exitCode, ExitSignal, describeError, LOCKED_GLOBALS,
+  createIo, channel, linkModules, lockdown, workerSource, exitCode, ExitSignal, describeError, LOCKED_GLOBALS, trackTimers,
 } from './js.mjs';
 import { main as clikitApp } from '../../e2e/fixtures/js/clikit-app.mjs';
 
@@ -226,14 +226,126 @@ test('linkModules rewrites each specifier span to its dependency, shared deps ma
   assert.throws(() => linkModules([main], main.url, toUrl), /was not sent/);
 });
 
-test('lockdown removes EventSource, Worker and SharedWorker, and reports any it cannot', () => {
-  const scope = { EventSource() {}, Worker() {}, SharedWorker() {}, fetch() {} };
-  assert.deepEqual(lockdown(scope), []);
+test('lockdown removes the locked globals, routes close() on the scope and its prototypes, and reports any it cannot', () => {
+  const proto = {
+    close() {
+      throw new Error('the real close');
+    },
+  };
+  const scope = Object.assign(Object.create(proto), { EventSource() {}, Worker() {}, SharedWorker() {}, WebTransport() {}, BroadcastChannel() {}, fetch() {} });
+  let closed = 0;
+  assert.deepEqual(lockdown(scope, () => closed++), []);
   for (const name of LOCKED_GLOBALS) assert.equal(scope[name], undefined);
   assert.equal(typeof scope.fetch, 'function');
+  scope.close();
+  proto.close.call(scope);
+  assert.equal(closed, 2);
   const stuck = {};
   Object.defineProperty(stuck, 'Worker', { value: () => {}, configurable: false });
   assert.deepEqual(lockdown(stuck), ['Worker']);
+});
+
+test('global timers keep a void main alive until they finish or are cleared', async () => {
+  const scope = { setTimeout, clearTimeout, setInterval, clearInterval, performance };
+  let poke = () => {};
+  const timers = trackTimers(scope, () => poke());
+  const ch = fakeChannel();
+  const rt = createIo({ cols: 80, rows: 24 }, ch, scope, describeError, timers.pending);
+  poke = rt.poke;
+  const iv = scope.setInterval(() => {}, 5);
+  scope.setTimeout(() => {}, 10);
+  rt.mainDone(undefined);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(ch.ends, [], 'the interval is still pending');
+  assert.equal(timers.pending(), 1);
+  scope.clearInterval(iv);
+  await tick();
+  assert.deepEqual(ch.ends, [['exit', 0]]);
+});
+
+test('a data listener that throws while held input drains still gets the rest; the error is reported once', async () => {
+  const { ch, rt, io } = make();
+  const errors = [];
+  io.proc.on('uncaughtException', (e) => errors.push(e.message));
+  rt.deliver(enc.encode('a'));
+  rt.deliver(enc.encode('b'));
+  rt.deliver(enc.encode('c'));
+  const got = [];
+  io.stdin.on('data', (b) => {
+    got.push(new TextDecoder().decode(b));
+    throw new Error(`bad ${got.length}`);
+  });
+  await tick();
+  assert.deepEqual(got, ['a', 'b', 'c']);
+  assert.deepEqual(errors, ['bad 1']);
+  assert.deepEqual(ch.ends, []);
+});
+
+test('output past OUT_MAX_PENDING_BYTES waits for acks, drops the oldest unsent bytes, and counts them', async () => {
+  const control = new MessageChannel();
+  const output = new MessageChannel();
+  const input = new MessageChannel();
+  let posted = 0;
+  const ctrl = [];
+  output.port1.onmessage = (e) => (posted += e.data.data.length);
+  control.port1.onmessage = (e) => ctrl.push(e.data);
+  const ch = channel({ runId: 1, token: 'tk', control: control.port2, output: output.port2, inputs: [input.port2] });
+  ch.listen(() => {});
+  const kib = new Uint8Array(1024).fill(65);
+  let lastOk = true;
+  for (let i = 0; i < 4096; i++) lastOk = ch.out(kib); // 4 MiB in one task, no acks
+  assert.equal(lastOk, false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(posted <= 1048576 + 65536, `posted ${posted} before any ack`);
+  input.port1.postMessage({ t: 'ack', n: posted });
+  await new Promise((r) => setTimeout(r, 20));
+  ch.exit(0);
+  await new Promise((r) => setTimeout(r, 20));
+  const dropped = ctrl.filter((m) => m.t === 'dropped').reduce((n, m) => n + m.bytes, 0);
+  assert.equal(posted + dropped, 4096 * 1024);
+  assert.ok(dropped > 0);
+  assert.ok(ctrl.every((m) => m.token === 'tk' && m.runId === 1));
+  for (const c of [control, output, input]) {
+    c.port1.close();
+    c.port2.close();
+  }
+});
+
+test('the runner posts through the postMessage it captured, so a hooked prototype never sees its ports', () => {
+  const control = new MessageChannel();
+  const output = new MessageChannel();
+  const ch = channel({ runId: 1, token: 't', control: control.port2, output: output.port2 });
+  const original = MessagePort.prototype.postMessage;
+  const seen = [];
+  MessagePort.prototype.postMessage = function (...a) {
+    seen.push(this);
+    return Reflect.apply(original, this, a);
+  };
+  try {
+    ch.out(enc.encode('x'));
+    ch.exit(0);
+  } finally {
+    MessagePort.prototype.postMessage = original;
+  }
+  assert.deepEqual(seen, []);
+  for (const c of [control, output]) {
+    c.port1.close();
+    c.port2.close();
+  }
+});
+
+test('linkModules handles a 15k-module chain without recursion', () => {
+  const n = 15000;
+  const modules = Array.from({ length: n }, (_, i) => ({
+    url: `https://x/${i}.mjs`,
+    text: i + 1 < n ? 'import "./next";' : '',
+    imports: i + 1 < n ? [{ start: 7, end: 15, url: `https://x/${i + 1}.mjs` }] : [],
+  }));
+  let made = 0;
+  const { entry } = linkModules(modules, modules[0].url, () => `u${made++}`);
+  assert.equal(made, n);
+  assert.equal(entry, `u${n - 1}`);
+  assert.throws(() => linkModules([{ url: 'a', text: 'import "b"', imports: [{ start: 7, end: 10, url: 'a' }] }], 'a', () => 'x'), /cycle/);
 });
 
 test('workerSource is a classic script that parses', () => {

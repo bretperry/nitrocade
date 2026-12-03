@@ -2,6 +2,7 @@
 // program runs in a classic blob worker that import()s its blob-linked modules; no renderer.
 
 import { test, expect } from '@playwright/test';
+import { LOCKED_GLOBALS } from '../src/runner/js.mjs';
 
 async function start(page, opts) {
   await page.goto('/e2e/fixtures/harness.html');
@@ -81,12 +82,67 @@ test('an uncaught error with no listener ends the run as a crash naming the sour
   expect(s.crash.stack).toMatch(/\/e2e\/fixtures\/js\/cases\.mjs:44:/);
 });
 
-test('EventSource, Worker and SharedWorker are gone before the program runs', async ({ page }) => {
-  await start(page, { src: 'js/cases.mjs', args: ['locked'] });
+test('every locked global this engine has in a worker is gone before the program runs', async ({ page }) => {
+  await page.goto('/e2e/fixtures/harness.html');
+  await page.waitForFunction(() => window.gt?.ready);
+  const present = await page.evaluate((names) => window.gt.probeGlobals(names), LOCKED_GLOBALS);
+  // Not vacuous: these two exist in every engine's dedicated workers.
+  expect(present).toEqual(expect.arrayContaining(['EventSource', 'Worker']));
+  await page.evaluate((o) => window.gt.run(o), { src: 'js/cases.mjs', args: ['locked', JSON.stringify(LOCKED_GLOBALS)] });
   await waitEnd(page);
   const s = await state(page);
-  expect(s.out).toContain('locked undefined undefined undefined');
+  const seen = JSON.parse(s.out.match(/locked (\{.*\})/)[1]);
+  for (const name of present) expect(seen[name], name).toBe('undefined');
   expect(s.exit).toBe(0);
+});
+
+test('self.close() ends the run as exit 0, after exit listeners', async ({ page }) => {
+  await start(page, { src: 'js/cases.mjs', args: ['close'] });
+  await waitEnd(page);
+  const s = await state(page);
+  expect(s.exit).toBe(0);
+  expect(s.out).toContain('exit-listener 0');
+  expect(s.out).not.toContain('after close');
+});
+
+test('a program that hooks MessagePort.prototype.postMessage never gets the control port', async ({ page }) => {
+  await start(page, { src: 'js/cases.mjs', args: ['hook'] });
+  await waitOut(page, 'captured no');
+  await page.waitForTimeout(200);
+  const s = await state(page);
+  expect(s.error).toBe(null);
+  expect(s.exit).toBe(null);
+  expect(await page.evaluate(() => window.gt.forged.length)).toBe(0);
+  await page.evaluate(() => window.gt.signal('SIGTERM'));
+  await waitEnd(page);
+  expect((await state(page)).exit).toBe(143);
+});
+
+test('a 1.5 s output flood is bounded: the page stays live, the drop is counted, the last line arrives', async ({ page }) => {
+  await start(page, { src: 'js/cases.mjs', args: ['flood'] });
+  await page.waitForFunction(() => window.gt.exit !== null, null, { timeout: 15000 });
+  const s = await state(page);
+  expect(s.exit).toBe(0);
+  expect(s.out.endsWith('flood done\n')).toBe(true);
+  expect(await page.evaluate(() => window.gt.dropped)).toBeGreaterThan(0);
+  expect(s.out.length).toBeLessThan(4 * 1048576);
+});
+
+test('a void main with a global setInterval runs until the interval is cleared, then exits 0', async ({ page }) => {
+  await start(page, { src: 'js/cases.mjs', args: ['global-timer'] });
+  await waitEnd(page);
+  const s = await state(page);
+  expect(s.out).toContain('tick 3');
+  expect(s.exit).toBe(0);
+});
+
+test('a syntax error is GT_BAD_PROGRAM that names it, without the bundle fix', async ({ page }) => {
+  await start(page, { src: 'js/syntax-error.mjs' });
+  await waitEnd(page);
+  const s = await state(page);
+  expect(s.error.code).toBe('GT_BAD_PROGRAM');
+  expect(s.error.why).toContain('has a syntax error');
+  expect(s.error.fix).not.toContain('bundle');
 });
 
 test('main resolving with no number exits 0 once its timer ran and stdin paused', async ({ page }) => {

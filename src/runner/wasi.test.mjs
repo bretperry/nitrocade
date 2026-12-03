@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { run, detectMode, hasJspi, stdinQueue } from './wasi.mjs';
+import { run, detectMode, hasJspi, stdinQueue, createWasi, ERRNO } from './wasi.mjs';
 
 const fixture = (name) => new Uint8Array(readFileSync(new URL(`../../e2e/fixtures/wasi/${name}`, import.meta.url)));
 const enc = new TextEncoder();
@@ -137,6 +137,17 @@ test('a plain blocking command runs under JSPI where the engine has it', { skip:
   } finally {
     h.close();
   }
+});
+
+test('random_get reads its length as unsigned and refuses a range past memory', () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const wasi = createWasi({ args: [], env: {}, stdin: stdinQueue(), ch: {}, mode: 'reactor' });
+  wasi.bind({ exports: { memory } });
+  assert.equal(wasi.impl.random_get(0, -2147483648), ERRNO.FAULT); // len 2^31 as a wasm i32
+  assert.equal(wasi.impl.random_get(16, -1), ERRNO.FAULT);
+  assert.equal(wasi.impl.random_get(65536 - 8, 16), ERRNO.FAULT);
+  assert.equal(wasi.impl.random_get(0, 64), ERRNO.SUCCESS);
+  assert.ok(new Uint8Array(memory.buffer, 0, 64).some((b) => b !== 0));
 });
 
 test('bytes that are not wasm are GT_BAD_PROGRAM', async () => {

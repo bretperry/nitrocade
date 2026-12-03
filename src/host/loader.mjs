@@ -8,6 +8,8 @@
 // URL (`https:`, `//host`), a non-literal `import()`, or an import cycle (blob URLs can't point at each
 // other). The lexer skips strings, template literals, regex literals, and comments.
 
+import { LOAD_MAX_BYTES, LOAD_MAX_DEPTH, LOAD_MAX_MODULES, LOAD_MAX_PARALLEL } from '../knobs.mjs';
+
 const decoder = new TextDecoder();
 const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
 const BUNDLE_FIX = 'bundle it (esbuild --bundle).';
@@ -74,10 +76,24 @@ function tokenize(src) {
   };
   const text = (k) => src.slice(start[k], end[k]);
   const tpl = []; // brace depth inside each open ${ … }
+  const parens = []; // per open (: true when it follows if/while/for/with, so a / after its ) is a regex
+  const braces = []; // per open {: true for a block, so a / after its } is a regex; false for an object
+  let closedControl = false; // the last ) closed a control paren
+  let closedBlock = false; // the last } closed a block
   const n = src.length;
   let i = 0;
-  if (src.startsWith('#!')) while (i < n && src[i] !== '\n') i++;
+  const lineEnd = (ch) => ch === '\n' || ch === '\r' || ch === ' ' || ch === ' ';
+  if (src.startsWith('#!')) while (i < n && !lineEnd(src[i])) i++;
 
+  const prevText = () => (type.length ? text(type.length - 1) : '');
+  const afterDot = (k) => k > 0 && type[k - 1] === PUNCT && (text(k - 1) === '.' || text(k - 1) === '?.');
+  const opensBlock = () => {
+    const k = type.length - 1;
+    if (k < 0) return true;
+    const p = text(k);
+    if (type[k] === PUNCT) return p === ';' || p === '{' || p === '}' || p === ')' || p === '=>';
+    return type[k] === IDENT && !afterDot(k) && (p === 'else' || p === 'do' || p === 'try' || p === 'finally');
+  };
   const regexOk = () => {
     const k = type.length - 1;
     if (k < 0) return true;
@@ -85,7 +101,9 @@ function tokenize(src) {
     if (t === TPL_HEAD) return true;
     if (t === PUNCT) {
       const p = text(k);
-      return !(p === ')' || p === ']' || p === '++' || p === '--');
+      if (p === ')') return closedControl;
+      if (p === '}') return closedBlock;
+      return !(p === ']' || p === '++' || p === '--');
     }
     if (t === IDENT) {
       if (!REGEX_AFTER.has(text(k))) return false;
@@ -131,7 +149,7 @@ function tokenize(src) {
         while (i < n) {
           const ch = src[i];
           if (ch === '\\') i += 2;
-          else if (ch === '\n' || ch === '\r') break;
+          else if (lineEnd(ch)) break;
           else if (inClass) {
             if (ch === ']') inClass = false;
             i++;
@@ -153,7 +171,11 @@ function tokenize(src) {
       const q = src[i];
       const s = i;
       i++;
-      while (i < n && src[i] !== q && src[i] !== '\n') i += src[i] === '\\' ? 2 : 1;
+      while (i < n && src[i] !== q && src[i] !== '\n' && src[i] !== '\r') {
+        // A backslash escapes one character, or a whole \r\n line continuation.
+        if (src[i] === '\\') i += src[i + 1] === '\r' && src[i + 2] === '\n' ? 3 : 2;
+        else i++;
+      }
       i = Math.min(n, i + 1);
       push(STRING, s, i);
     } else if (c === 96 /* ` */) {
@@ -164,13 +186,31 @@ function tokenize(src) {
         i = template(i, i + 1);
       } else {
         if (tpl.length) tpl[tpl.length - 1]--;
+        closedBlock = braces.length ? braces.pop() : true;
         push(PUNCT, i, i + 1);
         i++;
       }
     } else if (c === 123 /* { */) {
       if (tpl.length) tpl[tpl.length - 1]++;
+      braces.push(opensBlock());
       push(PUNCT, i, i + 1);
       i++;
+    } else if (c === 40 /* ( */) {
+      const k = type.length - 1;
+      const w = prevText();
+      parens.push(k >= 0 && type[k] === IDENT && !afterDot(k) && (w === 'if' || w === 'while' || w === 'for' || w === 'with'));
+      push(PUNCT, i, i + 1);
+      i++;
+    } else if (c === 41 /* ) */) {
+      closedControl = parens.length ? parens.pop() : false;
+      push(PUNCT, i, i + 1);
+      i++;
+    } else if (c === 46 /* . */ && src[i + 1] === '.' && src[i + 2] === '.') {
+      push(PUNCT, i, i + 3);
+      i += 3;
+    } else if (c === 61 /* = */ && src[i + 1] === '>') {
+      push(PUNCT, i, i + 2);
+      i += 2;
     } else if (isDigit(c) || (c === 46 && isDigit(src.charCodeAt(i + 1)))) {
       const s = i;
       i++;
@@ -217,8 +257,8 @@ function cook(raw) {
 /**
  * Finds a module's imports. Returns {imports, nonLiteral}:
  * imports: [{start, end, specifier, dynamic}] where [start, end) spans the specifier's literal, quotes
- * included (the worker replaces exactly that span); nonLiteral: [offset] of each `import(` whose
- * argument is not a plain literal.
+ * included (the worker replaces exactly that span); nonLiteral: [offset] of each `import(` that is
+ * not exactly import("…") with one plain string (the loader refuses those).
  */
 export function scanImports(src) {
   const { type, start, end, text } = tokenize(src);
@@ -226,33 +266,32 @@ export function scanImports(src) {
   const nonLiteral = [];
   const count = type.length;
   const is = (k, t, v) => k < count && type[k] === t && (v === undefined || text(k) === v);
-  const literal = (k) => is(k, STRING) || is(k, TPL_FULL);
   const record = (k, dynamic) => imports.push({ start: start[k], end: end[k], specifier: cook(text(k)), dynamic });
-  // From k, finds `from "x"` at brace depth 0 inside an import/export clause; returns the string's index.
-  const fromClause = (k) => {
-    let depth = 0;
-    for (; k < count; k++) {
-      if (type[k] === PUNCT) {
-        const p = text(k);
-        if (p === '{') depth++;
-        else if (p === '}') depth--;
-        else if (!(p === ',' || p === '*')) return -1;
-        if (depth < 0) return -1;
-      } else if (type[k] === IDENT) {
-        if (depth === 0 && text(k) === 'from' && is(k + 1, STRING)) return k + 1;
-      } else if (!(type[k] === STRING && depth > 0)) return -1;
-    }
-    return -1;
-  };
-  const matchingParen = (k) => {
-    let depth = 0;
-    for (; k < count; k++) {
-      if (type[k] !== PUNCT) continue;
-      const p = text(k);
-      if (p === '(') depth++;
-      else if (p === ')' && --depth === 0) return k;
-    }
-    return -1;
+  const refuse = (k) => nonLiteral.push(start[k]);
+
+  // Matching } for every { in one pass, so clause scans jump instead of rescanning (linear time).
+  const match = new Int32Array(count).fill(-1);
+  const open = [];
+  for (let k = 0; k < count; k++) {
+    if (type[k] !== PUNCT) continue;
+    const p = text(k);
+    if (p === '{') open.push(k);
+    else if (p === '}' && open.length) match[open.pop()] = k;
+  }
+  // An import clause from k: [default [, ]] ({ … } | * as name) from "x", or name from "x".
+  // Returns the string's index, or -1 when it isn't that shape.
+  const importClause = (k) => {
+    let j = k;
+    for (let n = 0; n < 2 && is(j, IDENT) && !(text(j) === 'from' && is(j + 1, STRING)); n++) j++;
+    if (j > k && is(j, PUNCT, ',')) j++;
+    if (is(j, PUNCT, '{')) {
+      if (match[j] < 0) return -1;
+      j = match[j] + 1;
+    } else if (is(j, PUNCT, '*')) {
+      if (!is(j + 1, IDENT, 'as')) return -1;
+      j += 3;
+    } else if (j === k) return -1;
+    return is(j, IDENT, 'from') && is(j + 1, STRING) ? j + 1 : -1;
   };
 
   for (let k = 0; k < count; k++) {
@@ -260,36 +299,36 @@ export function scanImports(src) {
     const word = text(k);
     if (word !== 'import' && word !== 'export') continue;
     const prev = k > 0 && type[k - 1] === PUNCT ? text(k - 1) : '';
-    if (prev === '.' || prev === '?.') continue; // a property named import/export
+    const property = prev === '.' || prev === '?.';
     if (word === 'import') {
-      if (is(k + 1, PUNCT, '.')) continue; // import.meta
+      // Fail closed: an `import` the scanner can't read as one of the exact shapes below refuses
+      // the program, so a lexer mistake can't let a URL through. Refused too: import(`x`),
+      // import(x, opts), import.source(…)/import.defer(…), and calls or methods named import
+      // (obj.import(x), { import(x) {} }, class fields named import).
       if (is(k + 1, PUNCT, '(')) {
-        const close = matchingParen(k + 1);
-        if (close === k + 2) continue; // `import()` is a method name, not a call
-        if (close > 0 && is(close + 1, PUNCT, '{')) continue; // a method named import
-        if (literal(k + 2) && (is(k + 3, PUNCT, ')') || is(k + 3, PUNCT, ','))) record(k + 2, true);
-        else nonLiteral.push(start[k]);
-        continue;
-      }
-      if (is(k + 1, STRING)) {
-        record(k + 1, false);
-        continue;
-      }
-      const s = fromClause(k + 1);
-      if (s > 0) record(s, false);
-    } else if (is(k + 1, PUNCT, '*') || is(k + 1, PUNCT, '{')) {
-      let j = k + 2;
-      if (text(k + 1) === '*') {
-        if (is(j, IDENT, 'as')) j += 2;
+        if (!property && is(k + 2, STRING) && is(k + 3, PUNCT, ')')) record(k + 2, true);
+        else refuse(k);
+      } else if (property) {
+        // obj.import, not followed by a call: a plain property read
+      } else if (is(k + 1, PUNCT, '.')) {
+        if (!is(k + 2, IDENT, 'meta')) refuse(k);
+      } else if (is(k + 1, STRING)) record(k + 1, false);
+      else if (is(k + 1, PUNCT, ':')) {
+        // { import: … }, a property key
       } else {
-        let depth = 1;
-        while (j < count && depth > 0) {
-          if (is(j, PUNCT, '{')) depth++;
-          else if (is(j, PUNCT, '}')) depth--;
-          j++;
-        }
+        const s = importClause(k + 1);
+        if (s > 0) record(s, false);
+        else refuse(k);
       }
+    } else if (!property && is(k + 1, PUNCT, '*')) {
+      let j = k + 2;
+      if (is(j, IDENT, 'as')) j += 2;
       if (is(j, IDENT, 'from') && is(j + 1, STRING)) record(j + 1, false);
+      else refuse(k);
+    } else if (!property && is(k + 1, PUNCT, '{')) {
+      const j = match[k + 1] + 1;
+      if (j > 0 && is(j, IDENT, 'from') && is(j + 1, STRING)) record(j + 1, false);
+      else if (j <= 0) refuse(k);
     }
   }
   return { imports, nonLiteral };
@@ -319,9 +358,14 @@ export function resolveSpecifier(specifier, base, from = fileName(base)) {
 
 // ── fetching ──
 
-async function readBody(res, progress) {
+class TooBig extends Error {}
+
+// Reads a body chunk by chunk; take(n) throws TooBig once the program's byte budget is spent, and the
+// stream is cancelled there instead of read to the end.
+async function readBody(res, progress, take) {
   if (!res.body?.getReader) {
     const bytes = new Uint8Array(await res.arrayBuffer());
+    take(bytes.length);
     progress.add(bytes.length);
     return bytes;
   }
@@ -331,8 +375,14 @@ async function readBody(res, progress) {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    parts.push(value);
+    try {
+      take(value.length);
+    } catch (err) {
+      reader.cancel().catch(() => {});
+      throw err;
+    }
     size += value.length;
+    parts.push(value);
     progress.add(value.length);
   }
   const bytes = new Uint8Array(size);
@@ -369,7 +419,9 @@ function tracker(onProgress) {
  * allowNonLiteral (the runner's own modules only: they import() the blob URLs they make).
  * Resolves {type: 'module', entry, modules: [{url, text, imports: [{start, end, url}]}]}, deps listed
  * before the modules that import them, or {type: 'wasm', url, bytes}.
- * Rejects with a GtError (GT_LOAD_FAILED, GT_CORS, GT_BAD_PROGRAM), or with the signal's reason when aborted.
+ * Fetches send no credentials; a response whose final URL left the request's origin is GT_BLOCKED_SRC.
+ * Caps: LOAD_MAX_BYTES for all files together (enforced while streaming), LOAD_MAX_MODULES, LOAD_MAX_DEPTH.
+ * Rejects with a GtError (GT_LOAD_FAILED, GT_CORS, GT_BAD_PROGRAM, GT_BLOCKED_SRC), or with the signal's reason when aborted.
  */
 export async function loadProgram(src, opts = {}) {
   const { type = null, signal, redirect = 'follow', onProgress, allowNonLiteral = false } = opts;
@@ -382,12 +434,40 @@ export async function loadProgram(src, opts = {}) {
       'set type="module" or type="wasm", or leave it out.');
   }
 
+  let budget = LOAD_MAX_BYTES; // bytes left for every file of this program together
+  const take = (n) => {
+    budget -= n;
+    if (budget < 0) throw new TooBig();
+  };
+  // At most LOAD_MAX_PARALLEL requests at once; the rest wait their turn.
+  let running = 0;
+  const queue = [];
+  const slot = async () => {
+    if (running >= LOAD_MAX_PARALLEL) await new Promise((r) => queue.push(r));
+    running++;
+  };
+  const release = () => {
+    running--;
+    queue.shift()?.();
+  };
+  const tooBig = () => gtError('GT_BAD_PROGRAM', `Couldn't load ${entryName}`,
+    `${entryName} and its imports are over ${LOAD_MAX_BYTES / 1048576} MB.`, 'make it smaller: bundle and minify it, and load big assets separately.');
+
   const fetchFile = async (url, importer) => {
+    await slot();
+    try {
+      return await fetchOne(url, importer);
+    } finally {
+      release();
+    }
+  };
+  const fetchOne = async (url, importer) => {
     const name = fileName(url);
     const where = importer ? ` (imported by ${importer})` : '';
     let res;
+    if (signal?.aborted) throw signal.reason;
     try {
-      res = await doFetch(url, { signal, redirect });
+      res = await doFetch(url, { signal, redirect, credentials: 'omit' });
     } catch (err) {
       if (signal?.aborted) throw signal.reason ?? err;
       throw gtError('GT_CORS', `Couldn't load ${importer ? name : entryName}`,
@@ -399,16 +479,35 @@ export async function loadProgram(src, opts = {}) {
         importer ? `the server answered ${res.status} for ${name}${where}.` : `the server answered ${res.status}.`,
         'check the src URL.');
     }
+    // A redirect may not take the program to another site: its imports would resolve there.
+    let final = url;
+    try {
+      if (res.url) final = new URL(res.url).href;
+    } catch {
+      final = '';
+    }
+    if (!final || new URL(final).origin !== new URL(url).origin) {
+      res.body?.cancel?.().catch(() => {});
+      throw gtError('GT_BLOCKED_SRC', `Couldn't load ${importer ? name : entryName}`,
+        `${name} redirected to another site${final ? ` (${new URL(final).origin})` : ''}.`,
+        'serve it from its own site, with no redirect to another one.');
+    }
+    const len = Number(res.headers?.get?.('content-length'));
+    if (Number.isFinite(len) && len > budget) {
+      res.body?.cancel?.().catch(() => {});
+      throw tooBig();
+    }
     progress.expect(res);
     let bytes;
     try {
-      bytes = await readBody(res, progress);
+      bytes = await readBody(res, progress, take);
     } catch (err) {
+      if (err instanceof TooBig) throw tooBig();
       if (signal?.aborted) throw signal.reason ?? err;
       throw gtError('GT_LOAD_FAILED', `Couldn't load ${importer ? name : entryName}`,
         `the download of ${name} stopped partway.`, 'Retry.');
     }
-    return { bytes, base: res.url || url };
+    return { bytes, base: final };
   };
 
   const first = await fetchFile(entry, null);
@@ -424,29 +523,35 @@ export async function loadProgram(src, opts = {}) {
 
   // Module graph: fetch each file once, in parallel, as soon as an importer names it.
   const nodes = new Map(); // url → Promise<{ok, value | error}>
-  const parse = ({ bytes, base }, url) => {
+  const limit = (why) => gtError('GT_BAD_PROGRAM', `Couldn't load ${entryName}`, why, BUNDLE_FIX);
+  const parse = ({ bytes, base }, url, depth) => {
     const text = decoder.decode(bytes);
     const { imports, nonLiteral } = scanImports(text);
     const name = fileName(url);
     if (nonLiteral.length && !allowNonLiteral) {
       throw gtError('GT_BAD_PROGRAM', `Couldn't load ${name}`,
-        `${name} line ${lineOf(text, nonLiteral[0])} has an import() whose target is worked out at run time.`, BUNDLE_FIX);
+        `${name} line ${lineOf(text, nonLiteral[0])} has an import() the loader can't follow; only import("./file.mjs") with one plain string loads.`,
+        BUNDLE_FIX);
     }
     const deps = imports.map((imp) => ({ start: imp.start, end: imp.end, url: resolveSpecifier(imp.specifier, base, name) }));
-    for (const d of deps) visit(d.url, name);
+    // Caps are checked before any of this module's imports is requested.
+    const fresh = new Set(deps.map((d) => d.url).filter((u) => !nodes.has(u)));
+    if (nodes.size + fresh.size > LOAD_MAX_MODULES) throw limit(`${entryName} imports more than ${LOAD_MAX_MODULES} files.`);
+    if (fresh.size && depth + 1 > LOAD_MAX_DEPTH) throw limit(`${entryName}'s imports nest more than ${LOAD_MAX_DEPTH} deep.`);
+    for (const d of deps) visit(d.url, name, depth + 1);
     return { url, text, imports: deps };
   };
-  const visit = (url, importer, file = null) => {
+  const visit = (url, importer, depth, file = null) => {
     if (nodes.has(url)) return;
     nodes.set(url, (async () => {
       try {
-        return { ok: true, value: parse(file ?? (await fetchFile(url, importer)), url) };
+        return { ok: true, value: parse(file ?? (await fetchFile(url, importer)), url, depth) };
       } catch (error) {
         return { ok: false, error };
       }
     })());
   };
-  visit(entry, null, first);
+  visit(entry, null, 0, first);
   for (let size = 0; size !== nodes.size;) {
     size = nodes.size;
     await Promise.all(nodes.values());
@@ -454,27 +559,36 @@ export async function loadProgram(src, opts = {}) {
   const results = new Map();
   for (const [url, p] of nodes) results.set(url, await p);
 
-  // Depth-first from the entry: the first failure in import order wins; a back edge is a cycle.
+  // Depth-first from the entry, iteratively: the first failure in import order wins; a back edge is
+  // a cycle; a path longer than LOAD_MAX_DEPTH is refused.
   const order = [];
-  const state = new Map(); // url → 1 visiting, 2 done
-  const stack = [];
-  const walk = (url) => {
+  const state = new Map(); // url → 1 on the stack, 2 done
+  const stack = []; // [url, index of the next import to follow]
+  const enter = (url) => {
     const r = results.get(url);
     if (!r.ok) throw r.error;
+    if (stack.length >= LOAD_MAX_DEPTH + 1) throw limit(`${entryName}'s imports nest more than ${LOAD_MAX_DEPTH} deep.`);
     state.set(url, 1);
-    stack.push(url);
-    for (const d of r.value.imports) {
-      const s = state.get(d.url);
+    stack.push([url, 0]);
+  };
+  enter(entry);
+  while (stack.length) {
+    const top = stack[stack.length - 1];
+    const node = results.get(top[0]).value;
+    if (top[1] < node.imports.length) {
+      const next = node.imports[top[1]++].url;
+      const s = state.get(next);
       if (s === 1) {
-        const loop = [...stack.slice(stack.indexOf(d.url)), d.url].map(fileName).join(' → ');
+        const path = stack.map(([u]) => u);
+        const loop = [...path.slice(path.indexOf(next)), next].map(fileName).join(' → ');
         throw gtError('GT_BAD_PROGRAM', `Couldn't load ${entryName}`, `its imports go in a circle: ${loop}.`, BUNDLE_FIX);
       }
-      if (s !== 2) walk(d.url);
+      if (s !== 2) enter(next);
+    } else {
+      stack.pop();
+      state.set(top[0], 2);
+      order.push(node);
     }
-    stack.pop();
-    state.set(url, 2);
-    order.push(r.value);
-  };
-  walk(entry);
+  }
   return { type: 'module', entry, modules: order };
 }

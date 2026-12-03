@@ -10,12 +10,26 @@
 //   args      string[]; env Record<string, string>; cols, rows: the grid at start
 //   program   JS: {entry, modules} from host/loader.mjs; WASI: {bytes}
 //   runner    {entry, modules}: this runner's own module graph, linked by the bootstrap
-//   control   port to the host:  {t: 'started' | 'stderr' | 'exit' | 'crash' | 'error', runId, …}
+//   token     a random string from the host; every control message carries it, and the host drops
+//             any control message without it (the program never sees it)
+//   control   port to the host:  {t: 'started' | 'stderr' | 'dropped' | 'exit' | 'crash' | 'error', runId, token, …}
 //   output    port to the term worker: {t: 'out', runId, data: Uint8Array}
 //   inputs    ports from the host and the term worker: {t: 'stdin', data} | {t: 'resize', cols, rows}
-//             | {t: 'signal', sig} | {t: 'tick', dt}
+//             | {t: 'signal', sig} | {t: 'tick', dt} | {t: 'ack', n}
+// The term worker acks each output message ({t: 'ack', n: data.length}) once applied. Past
+// OUT_MAX_PENDING_BYTES unacked, output waits in the runner and the oldest unsent bytes drop
+// (counted in a 'dropped' control message), so a flooding program never blocks the worker or the page.
+//
+// Reachable on purpose inside the worker: fetch, XMLHttpRequest, WebSocket, importScripts. The
+// sandbox's CSP (connect-src from `net`, script-src blob:) contains them (Phase 6).
 
-import { STDIN_HELD_MAX, STDOUT_FLUSH_BYTES } from '../knobs.mjs';
+import { OUT_MAX_PENDING_BYTES, STDIN_HELD_MAX, STDOUT_FLUSH_BYTES } from '../knobs.mjs';
+
+// Captured before any program code runs, so a program that replaces MessagePort.prototype.postMessage
+// (or Reflect.apply) never sees the runner's ports.
+const apply = Reflect.apply;
+const portPost = globalThis.MessagePort?.prototype.postMessage;
+const send = (port, msg, transfer) => apply(portPost ?? port.postMessage, port, transfer ? [msg, transfer] : [msg]);
 
 /** Thrown by proc.exit to unwind the program's stack; the host has the code before it is thrown. */
 export class ExitSignal extends Error {
@@ -26,11 +40,22 @@ export class ExitSignal extends Error {
   }
 }
 
-/** Globals removed before a program runs (Firefox's worker EventSource ignores connect-src; ruling 2026-12-03). */
-export const LOCKED_GLOBALS = ['EventSource', 'Worker', 'SharedWorker'];
+/**
+ * Globals removed before a program runs: they open connections or contexts CSP doesn't fully cover
+ * (Firefox's worker EventSource ignores connect-src; ruling 2026-12-03), or reach other contexts or
+ * storage. From a probe of dedicated blob workers in Chromium 131, Firefox 132, WebKit 18.2.
+ */
+export const LOCKED_GLOBALS = [
+  'EventSource', 'Worker', 'SharedWorker', 'WebTransport', 'WebSocketStream', 'BroadcastChannel',
+  'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemSyncURL',
+];
 
-/** Removes LOCKED_GLOBALS from scope. Returns the names still reachable ([] when locked). */
-export function lockdown(scope) {
+/**
+ * Removes LOCKED_GLOBALS from scope, and replaces close() (on the scope and its prototypes) with
+ * onClose, so self.close() ends the run the runner's way instead of silently killing the worker.
+ * Returns the names still reachable ([] when locked).
+ */
+export function lockdown(scope, onClose = () => {}) {
   for (const name of LOCKED_GLOBALS) {
     try {
       delete scope[name];
@@ -45,7 +70,21 @@ export function lockdown(scope) {
       }
     }
   }
-  return LOCKED_GLOBALS.filter((name) => scope[name] !== undefined);
+  const close = function close() {
+    return onClose();
+  };
+  let closeOk = true;
+  for (let o = scope; o; o = Object.getPrototypeOf(o)) {
+    if (o === Object.prototype || !Object.prototype.hasOwnProperty.call(o, 'close')) continue;
+    try {
+      Object.defineProperty(o, 'close', { value: close, writable: false, configurable: false });
+    } catch {
+      closeOk = false;
+    }
+  }
+  if (typeof scope.close === 'function' && scope.close !== close) closeOk = false;
+  const left = LOCKED_GLOBALS.filter((name) => scope[name] !== undefined);
+  return closeOk ? left : [...left, 'close'];
 }
 
 /** Exit code as a shell sees it: an integer 0–255; not a number → 1. */
@@ -66,43 +105,70 @@ function join(parts, size) {
 
 /**
  * The worker's side of the ports. Output and stderr are coalesced per task (one message per burst of
- * writes, sooner past STDOUT_FLUSH_BYTES); exit, crash, and error flush them first and end the run.
+ * writes, sooner past STDOUT_FLUSH_BYTES) and bounded by OUT_MAX_PENDING_BYTES (see the header);
+ * stderr has no acks, so past the cap only its newest bytes are kept. exit, crash, and error send
+ * what is left and end the run. write() returns false while output is over the cap.
  */
 export function channel(init) {
-  const { runId, control, output } = init;
+  const { runId, control, output, token } = init;
   let ended = false;
-  const sink = (send) => {
+  const toHost = (msg, transfer) => send(control, { ...msg, runId, token }, transfer);
+  const sink = (stream, post) => {
     let parts = [];
     let size = 0;
     let queued = false;
-    const flush = () => {
+    let inflight = 0;
+    let dropped = 0;
+    const flush = (force = false) => {
       queued = false;
-      if (!size) return;
+      if (!size || (!force && inflight >= OUT_MAX_PENDING_BYTES)) return;
       const data = join(parts, size);
       parts = [];
       size = 0;
-      send(data);
+      inflight += data.length;
+      post(data);
+      if (dropped) {
+        toHost({ t: 'dropped', stream, bytes: dropped });
+        dropped = 0;
+      }
     };
     const write = (bytes) => {
-      if (ended || !bytes.length) return;
+      if (ended || !bytes.length) return true;
       parts.push(bytes.slice());
       size += bytes.length;
+      if (parts.length > 256) parts = [join(parts, size)]; // many tiny writes waiting: keep drops cheap
+      while (size > OUT_MAX_PENDING_BYTES && parts.length > 1) {
+        const old = parts.shift();
+        size -= old.length;
+        dropped += old.length;
+      }
+      if (size > OUT_MAX_PENDING_BYTES) {
+        const cut = size - OUT_MAX_PENDING_BYTES;
+        parts[0] = parts[0].subarray(cut);
+        size -= cut;
+        dropped += cut;
+      }
       if (size >= STDOUT_FLUSH_BYTES) flush();
       else if (!queued) {
         queued = true;
         queueMicrotask(flush);
       }
+      return inflight + size <= OUT_MAX_PENDING_BYTES;
     };
-    return { write, flush };
+    const ack = (n) => {
+      inflight = Math.max(0, inflight - (Number(n) || 0));
+      flush();
+    };
+    return { write, flush, ack };
   };
-  const out = sink((data) => output.postMessage({ t: 'out', runId, data }, [data.buffer]));
-  const err = sink((data) => control.postMessage({ t: 'stderr', runId, data }, [data.buffer]));
+  const out = sink('out', (data) => send(output, { t: 'out', runId, data }, [data.buffer]));
+  const err = sink('err', (data) => toHost({ t: 'stderr', data }, [data.buffer]));
   const finish = (msg) => {
     if (ended) return false;
-    out.flush();
-    err.flush();
+    out.flush(true);
+    err.flush(true);
     ended = true;
-    control.postMessage({ ...msg, runId });
+    toHost(msg);
     return true;
   };
   return {
@@ -115,15 +181,18 @@ export function channel(init) {
       out.flush();
       err.flush();
     },
-    started: () => control.postMessage({ t: 'started', runId }),
+    started: () => toHost({ t: 'started' }),
     exit: (code) => finish({ t: 'exit', code }),
     crash: (error) => finish({ t: 'crash', error }),
     fail: (code, why, fix) => finish({ t: 'error', code, why, fix }),
-    /** Calls handler(message) for every input message until the run ends. */
+    /** Calls handler(message) for every input message until the run ends; acks are the channel's own. */
     listen(handler) {
       for (const port of init.inputs ?? []) {
         port.onmessage = (e) => {
-          if (!ended && e.data && typeof e.data === 'object') handler(e.data);
+          const m = e.data;
+          if (ended || !m || typeof m !== 'object') return;
+          if (m.t === 'ack') out.ack(m.n);
+          else handler(m);
         };
       }
     },
@@ -175,11 +244,11 @@ const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 /**
  * Builds the Io for one run, Node-like where cli-kit relies on it: stdin starts paused and holds
  * input until a 'data' listener or resume(); a listener throwing reaches uncaughtException.
- * After main resolves without a number the run stays alive while an io timer is pending or stdin
- * flows to a 'data' listener, then exits 0 (Node's event-loop rule, for the handles io owns).
- * Returns {io, deliver, resize, signal, uncaught, mainDone}.
+ * After main resolves without a number the run stays alive while an io timer or a global timer
+ * (pending(), from trackTimers) is pending or stdin flows to a 'data' listener, then exits 0 (Node's
+ * event-loop rule). Returns {io, deliver, resize, signal, uncaught, mainDone, poke, exit}.
  */
-export function createIo(init, ch, scope = globalThis, describe = describeError) {
+export function createIo(init, ch, scope = globalThis, describe = describeError, pending = () => 0) {
   const enc = new TextEncoder();
   const bytes = (s) => {
     if (typeof s === 'string') return enc.encode(s);
@@ -202,13 +271,20 @@ export function createIo(init, ch, scope = globalThis, describe = describeError)
   let exiting = false;
 
   const flowing = () => !paused && stdinEv.count('data') > 0;
+  // A listener that throws doesn't strand the rest: delivery goes on, the first error is reported once.
   const drain = () => {
     drainQueued = false;
+    let thrown = null;
     while (held.length && flowing() && !ch.ended) {
       const b = held.shift();
       heldSize -= b.length;
-      stdinEv.emit('data', b);
+      try {
+        stdinEv.emit('data', b);
+      } catch (err) {
+        thrown ??= { err };
+      }
     }
+    if (thrown) uncaught(thrown.err);
   };
   const queueDrain = () => {
     if (!drainQueued && held.length) {
@@ -221,7 +297,7 @@ export function createIo(init, ch, scope = globalThis, describe = describeError)
     idleQueued = true;
     queueMicrotask(() => {
       idleQueued = false;
-      if (mainDone && !timers.size && !flowing() && !ch.ended) quietExit(0);
+      if (mainDone && !timers.size && !pending() && !flowing() && !ch.ended) quietExit(0);
     });
   };
   const changed = () => {
@@ -283,12 +359,29 @@ export function createIo(init, ch, scope = globalThis, describe = describeError)
       return stdin;
     },
   };
-  const writer = (send) => (s, a, b) => {
-    send(bytes(s));
+  // false while output is over OUT_MAX_PENDING_BYTES (Node's backpressure answer; nothing blocks).
+  const writer = (sink) => (s, a, b) => {
+    const ok = sink(bytes(s));
     const cb = typeof a === 'function' ? a : typeof b === 'function' ? b : null;
     if (cb) queueMicrotask(() => cb());
-    return true;
+    return ok !== false;
   };
+  function uncaught(err) {
+    if (err instanceof ExitSignal || ch.ended) return;
+    const listeners = procEv.list('uncaughtException');
+    if (!listeners.length) {
+      ch.crash(describe(err));
+      return;
+    }
+    for (const f of listeners) {
+      try {
+        f(err);
+      } catch (again) {
+        if (!(again instanceof ExitSignal)) ch.crash(describe(again));
+        return;
+      }
+    }
+  }
   const stdout = {
     isTTY: true,
     columns: init.cols,
@@ -364,22 +457,10 @@ export function createIo(init, ch, scope = globalThis, describe = describeError)
       else quietExit(128 + SIGNALS[sig]);
     },
     /** An uncaught error or rejection: uncaughtException listeners, else the run ends as a crash. */
-    uncaught(err) {
-      if (err instanceof ExitSignal || ch.ended) return;
-      const listeners = procEv.list('uncaughtException');
-      if (!listeners.length) {
-        ch.crash(describe(err));
-        return;
-      }
-      for (const f of listeners) {
-        try {
-          f(err);
-        } catch (again) {
-          if (!(again instanceof ExitSignal)) ch.crash(describe(again));
-          return;
-        }
-      }
-    },
+    uncaught,
+    /** A global timer started or ended: re-check whether the run went idle. */
+    poke: queueIdle,
+    exit,
     /** main resolved: a number exits with it; anything else waits for the run to go idle. */
     mainDone(result) {
       if (typeof result === 'number') {
@@ -402,33 +483,48 @@ export function linkModules(modules, entry, toUrl) {
   const byUrl = new Map(modules.map((m) => [m.url, m]));
   const made = new Map();
   const names = new Map();
-  const visiting = new Set();
-  const make = (url) => {
-    if (made.has(url)) return made.get(url);
+  const open = new Set(); // on the stack, its imports being made
+  const stack = [entry]; // iterative, so a long chain can't overflow the call stack
+  while (stack.length) {
+    const url = stack[stack.length - 1];
+    if (made.has(url)) {
+      stack.pop();
+      continue;
+    }
     const m = byUrl.get(url);
     if (!m) throw new Error(`module ${url} was not sent`);
-    if (visiting.has(url)) throw new Error(`import cycle at ${url}`);
-    visiting.add(url);
+    const missing = m.imports.filter((imp) => !made.has(imp.url));
+    if (missing.length) {
+      if (open.has(url)) throw new Error(`import cycle at ${url}`);
+      open.add(url);
+      for (const imp of missing) {
+        if (open.has(imp.url)) throw new Error(`import cycle at ${imp.url}`);
+        stack.push(imp.url);
+      }
+      continue;
+    }
     const imports = [...m.imports].sort((a, b) => a.start - b.start);
     let text = '';
     let at = 0;
     for (const imp of imports) {
-      text += m.text.slice(at, imp.start) + JSON.stringify(make(imp.url));
+      text += m.text.slice(at, imp.start) + JSON.stringify(made.get(imp.url));
       at = imp.end;
     }
     text += m.text.slice(at);
-    visiting.delete(url);
     const out = toUrl(text, url);
     made.set(url, out);
     names.set(out, url);
-    return out;
-  };
-  return { entry: make(entry), names };
+    open.delete(url);
+    stack.pop();
+  }
+  return { entry: made.get(entry), names };
 }
 
 // The classic worker's whole script: takes one init, links the runner it was sent, and hands over.
 // Self-contained for the same reason as linkModules.
 function bootstrap(scope, link) {
+  const apply = Reflect.apply; // captured before any program code, like the runner's own
+  const post = MessagePort.prototype.postMessage;
   scope.onmessage = async (e) => {
     scope.onmessage = null;
     const init = e.data;
@@ -438,7 +534,7 @@ function bootstrap(scope, link) {
       await runner.run(scope, init);
     } catch (err) {
       const error = { name: String(err?.name ?? 'Error'), message: String(err?.message ?? err), stack: String(err?.stack ?? '') };
-      init.control.postMessage({ t: 'crash', runId: init.runId, error });
+      apply(post, init.control, [{ t: 'crash', runId: init.runId, token: init.token, error }]);
     }
   };
 }
@@ -448,16 +544,62 @@ export function workerSource() {
   return `'use strict';\nconst linkModules = ${linkModules};\n(${bootstrap})(self, linkModules);\n`;
 }
 
+/**
+ * Wraps scope's setTimeout/setInterval/requestAnimationFrame and their clears (before the program
+ * runs) to count what is pending, so a program whose main returns early stays alive while it has
+ * timers, as in Node. changed() runs whenever the count may have dropped.
+ */
+export function trackTimers(scope, changed = () => {}) {
+  const timers = new Set(); // setTimeout and setInterval share ids, and either clear clears both
+  const frames = new Set(); // requestAnimationFrame ids are their own space
+  const wrapSet = (name, live, repeats) => {
+    const set = scope[name];
+    if (typeof set !== 'function') return;
+    scope[name] = function (f, ...rest) {
+      if (typeof f !== 'function') return apply(set, scope, [f, ...rest]);
+      let id;
+      const cb = function (...a) {
+        if (!repeats) {
+          live.delete(id);
+          changed();
+        }
+        return apply(f, this, a);
+      };
+      id = apply(set, scope, [cb, ...rest]);
+      live.add(id);
+      return id;
+    };
+  };
+  const wrapClear = (name, live) => {
+    const clear = scope[name];
+    if (typeof clear !== 'function') return;
+    scope[name] = function (id) {
+      apply(clear, scope, [id]);
+      if (live.delete(id)) changed();
+    };
+  };
+  wrapSet('setTimeout', timers, false);
+  wrapSet('setInterval', timers, true);
+  wrapClear('clearTimeout', timers);
+  wrapClear('clearInterval', timers);
+  wrapSet('requestAnimationFrame', frames, false);
+  wrapClear('cancelAnimationFrame', frames);
+  return { pending: () => timers.size + frames.size };
+}
+
 /** Runs a JS program in this worker. scope is the worker global. */
 export async function run(scope, init) {
   const ch = channel(init);
-  const left = lockdown(scope);
+  let rt = null;
+  // self.close() exits 0 the way proc.exit(0) does: exit listeners, then the code to the host.
+  const left = lockdown(scope, () => (rt ? rt.exit(0) : ch.exit(0)));
   if (left.length) {
     ch.crash({ name: 'Error', message: `the sandbox couldn't remove ${left.join(', ')}`, stack: '' });
     return;
   }
   let names = new Map();
-  const rt = createIo(init, ch, scope, (err) => describeError(err, names));
+  const timers = trackTimers(scope, () => rt?.poke());
+  rt = createIo(init, ch, scope, (err) => describeError(err, names), timers.pending);
   ch.listen((m) => {
     if (m.t === 'stdin') rt.deliver(m.data);
     else if (m.t === 'resize') rt.resize(m.cols, m.rows);
@@ -480,8 +622,8 @@ export async function run(scope, init) {
     mod = await import(linked.entry);
   } catch (err) {
     if (err instanceof SyntaxError) {
-      ch.fail('GT_BAD_PROGRAM', `${init.name} isn't a JavaScript module this browser can run: ${describeError(err, names).message}`,
-        'bundle it (esbuild --bundle).');
+      ch.fail('GT_BAD_PROGRAM', `${init.name} has a syntax error: ${describeError(err, names).message}`,
+        'fix the syntax error (or build it for this browser), then reload.');
     } else rt.uncaught(err);
     return;
   }
