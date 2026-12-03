@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkSource, checkTree } from './lib/core-boundary.mjs';
 
 const F = 'src/core/fixture.mjs';
@@ -92,6 +93,17 @@ test('dynamic import must use a literal specifier', () => {
 
 test('checkTree passes when src/core is absent', () => {
   const root = mkdtempSync(join(tmpdir(), 'nitrocade-scratch-core-'));
+  assert.deepEqual(checkTree(root), []);
+});
+
+test("the repo's src/core passes", () => {
+  assert.deepEqual(checkTree(fileURLToPath(new URL('..', import.meta.url))), []);
+});
+
+test('checkTree skips test files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nitrocade-scratch-core-'));
+  mkdirSync(join(root, 'src', 'core'), { recursive: true });
+  writeFileSync(join(root, 'src', 'core', 'a.test.mjs'), "import { test } from 'node:test';\n");
   assert.deepEqual(checkTree(root), []);
 });
 
