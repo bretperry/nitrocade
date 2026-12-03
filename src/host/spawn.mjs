@@ -1,0 +1,120 @@
+// Starts a program's worker. Two ways:
+//   sandbox  (untrusted, the default) a hidden iframe with sandbox="allow-scripts" loads sandbox.html;
+//            after the handshake the host sends one init, and the jail makes the program worker.
+//   direct   (trusted only: a same-origin src the page owns) the worker is made here, in the top
+//            document, with the page's powers.
+// Phase 6 plugs in here: it replaces the sandbox bootstrap's source and checks the runner against
+// the hashes baked into the entry; spawnProgram's signature stays.
+// Page CSP: a blocked sandbox frame or program worker rejects with GT_CSP naming the directive
+// (securitypolicyviolation); a frame that never says ready rejects with GT_LOAD_FAILED.
+// Contract: docs/plans/game-term.md → Units → Handshake.
+
+import { SANDBOX_READY_MS } from '../knobs.mjs';
+import { gtError } from './loader.mjs';
+
+const HANDSHAKE_FIX = 'serve sandbox.html as text/html beside game-term.js.';
+
+function cspError(e, what) {
+  const directive = e.effectiveDirective || e.violatedDirective || 'the page CSP';
+  const blocked = String(e.blockedURI || '');
+  const allow = what === 'frame' ? (blocked && blocked !== 'inline' ? new URL(blocked, 'http://x').origin : 'the sandbox.html origin') : 'blob:';
+  return gtError('GT_CSP', "Couldn't start the game", `this page's Content-Security-Policy blocks the ${what === 'frame' ? 'sandbox frame' : 'program worker'} (${directive.split(' ')[0]}).`,
+    `add ${allow} to ${directive.split(' ')[0]}.`);
+}
+
+/**
+ * @param {object} o
+ * @param {'sandbox' | 'direct'} o.mode
+ * @param {string} o.sandboxUrl absolute URL of sandbox.html
+ * @param {string} o.workerSource the program worker's classic script text (runner/js.mjs workerSource())
+ * @param {object} o.init the worker's init message (ports inside); o.transfer lists what to transfer
+ * @param {any[]} o.transfer
+ * @param {string[]} o.net connect-src origins for the jail ([] = none)
+ * @param {ParentNode} o.parent where the hidden frame goes
+ * @param {AbortSignal} [o.signal]
+ * @param {(err: object) => void} o.onFail the worker failed after it was handed its init
+ * @returns {Promise<{terminate: () => void}>}
+ */
+export function spawnProgram(o) {
+  return o.mode === 'direct' ? spawnDirect(o) : spawnSandbox(o);
+}
+
+function listenViolations(doc, onViolation) {
+  const f = (e) => onViolation(e);
+  doc.addEventListener('securitypolicyviolation', f, true);
+  return () => doc.removeEventListener('securitypolicyviolation', f, true);
+}
+
+async function spawnDirect(o) {
+  const doc = o.parent.ownerDocument ?? document;
+  let violation = null;
+  const stop = listenViolations(doc, (e) => {
+    if (/worker-src|script-src|child-src/.test(e.effectiveDirective ?? '')) violation = e;
+  });
+  let worker;
+  try {
+    worker = new Worker(URL.createObjectURL(new Blob([o.workerSource], { type: 'text/javascript' })));
+  } catch (err) {
+    stop();
+    throw violation ? cspError(violation, 'worker') : gtError('GT_CSP', "Couldn't start the game", `this page's Content-Security-Policy blocks the program worker (${err.message}).`, 'add blob: to worker-src.');
+  }
+  worker.onerror = (ev) => {
+    o.onFail(violation ? cspError(violation, 'worker') : gtError('GT_CRASHED', "Couldn't start the game", String(ev.message || 'the program worker failed to start'), 'Restart.'));
+  };
+  worker.postMessage(o.init, o.transfer);
+  setTimeout(stop, 2000);
+  return { terminate: () => worker.terminate() };
+}
+
+function spawnSandbox(o) {
+  const doc = o.parent.ownerDocument ?? document;
+  const win = doc.defaultView;
+  const iframe = doc.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.tabIndex = -1;
+  iframe.title = 'game-term sandbox';
+  iframe.style.display = 'none'; // a hidden frame: nothing runs on its main thread after the handshake
+  let settled = false;
+  let timer = null;
+  let stopViolations = () => {};
+  let onMsg = null;
+  const cleanup = () => {
+    clearTimeout(timer);
+    stopViolations();
+    if (onMsg) win.removeEventListener('message', onMsg);
+  };
+  const handle = { terminate: () => { cleanup(); iframe.remove(); } };
+
+  return new Promise((resolve, reject) => {
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      handle.terminate();
+      reject(err);
+    };
+    o.signal?.addEventListener('abort', () => fail(o.signal.reason ?? new Error('aborted')), { once: true });
+    stopViolations = listenViolations(doc, (e) => {
+      if (/frame-src|child-src/.test(e.effectiveDirective ?? '')) fail(cspError(e, 'frame'));
+    });
+    timer = setTimeout(() => fail(gtError('GT_LOAD_FAILED', "Couldn't start the game", "the sandbox page didn't start: it may be served with the wrong type or blocked.", HANDSHAKE_FIX)), SANDBOX_READY_MS);
+    onMsg = (e) => {
+      // Only the sandbox frame's own window; everything else is ignored.
+      if (e.source !== iframe.contentWindow || !e.data) return;
+      if (e.data.t === 'ready' && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        iframe.contentWindow.postMessage({ t: 'init', net: o.net, workerSource: o.workerSource, init: o.init }, '*', o.transfer);
+        resolve(handle);
+      } else if (e.data.t === 'worker-error') {
+        const why = String(e.data.message || 'the program worker failed to start').slice(0, 300);
+        const err = gtError('GT_CRASHED', "Couldn't start the game", why, 'Restart.');
+        if (settled) o.onFail(err);
+        else fail(err);
+      }
+    };
+    win.addEventListener('message', onMsg);
+    iframe.src = o.sandboxUrl;
+    o.parent.append(iframe);
+  });
+}

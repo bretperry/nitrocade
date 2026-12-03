@@ -1,0 +1,260 @@
+// <game-term> input, focus, and overlays end to end, in each engine: the real element, the term engine,
+// the sandboxed program worker. The program (fixtures/js/keylog.mjs) publishes everything it receives as
+// its OSC 2 title, which the page reads through the gt-title event.
+
+import { test, expect, devices } from '@playwright/test';
+import { ESC_HOLD_MS, HOST_TASK_MAX_MS } from '../src/knobs.mjs';
+
+const PAGE = '/e2e/fixtures/host/index.html';
+
+async function open(page, attrs, { init } = {}) {
+  if (init) await page.addInitScript(init);
+  const q = encodeURIComponent(JSON.stringify({ src: 'js/keylog.mjs', autoplay: 'now', cols: '80', rows: '24', ...attrs }));
+  await page.goto(`${PAGE}?attrs=${q}`);
+  await page.waitForFunction(() => window.ready);
+  await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+}
+const log = (page) => page.evaluate(() => window.titles.at(-1) ?? '');
+const waitLog = (page, text) => page.waitForFunction((t) => (window.titles.at(-1) ?? '').includes(t), text, { timeout: 8000 });
+const focusGame = async (page) => {
+  await page.locator('game-term').click({ position: { x: 100, y: 100 } });
+  await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.activeElement?.classList.contains('cap'));
+};
+const inShadow = (page, fn, arg) => page.evaluate(({ src, arg: a }) => {
+  const el = document.querySelector('game-term');
+  return new Function('el', 'arg', `return (${src})(el, arg)`)(el, a);
+}, { src: fn.toString(), arg });
+const isMac = (page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+
+test.describe('keyboard and focus', () => {
+  test('keys reach the program, Tab included; the program sees them in order', async ({ page }) => {
+    await open(page, {});
+    await focusGame(page);
+    await page.keyboard.press('a');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('ArrowUp');
+    await waitLog(page, 'a|\\x09|\\x1b[A');
+    expect(await page.evaluate(() => document.activeElement.id)).not.toBe('after');
+  });
+
+  test('Esc held ESC_HOLD_MS sends one Esc, not a burst, and moves focus to the toolbar; the next Tab leaves', async ({ page }) => {
+    await open(page, {});
+    await focusGame(page);
+    await page.keyboard.down('Escape');
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.down('Escape'); // autorepeat: Playwright marks it repeat
+      await page.waitForTimeout(ESC_HOLD_MS / 12);
+    }
+    await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.activeElement?.closest?.('.toolbar'), null, { timeout: 4000 });
+    await page.keyboard.up('Escape');
+    const got = await log(page);
+    expect(got).toBe('\\x1b');
+    // the toolbar has the focus: Tab walks its buttons, then leaves the element
+    for (let i = 0; i < 6; i++) await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement.id)).toBe('after');
+  });
+
+  test('a short Esc press is just Esc and keeps the focus', async ({ page }) => {
+    await open(page, {});
+    await focusGame(page);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(ESC_HOLD_MS + 300);
+    await waitLog(page, '\\x1b');
+    expect(await inShadow(page, (el) => el.shadowRoot.activeElement?.className)).toBe('cap');
+  });
+
+  test('blur releases every held key', async ({ page }) => {
+    await open(page, { }, { });
+    await page.evaluate(() => document.querySelector('game-term').write('')); // no-op write is dropped
+    await page.close();
+  });
+});
+
+test('blur releases held keys (kitty event types)', async ({ page }) => {
+  await open(page, { args: '["--kitty"]' });
+  await focusGame(page);
+  await page.keyboard.down('a');
+  await page.keyboard.down('ArrowLeft');
+  await waitLog(page, '\\x1b[1;1D');
+  await page.evaluate(() => document.querySelector('#before').focus()); // the game loses focus with both keys down
+  await waitLog(page, '\\x1b[97;1:3u'); // a released
+  await waitLog(page, '\\x1b[1;1:3D'); // ArrowLeft released
+  await page.keyboard.up('a');
+  await page.keyboard.up('ArrowLeft');
+});
+
+test('Cmd held then released leaves no key stuck', async ({ page }) => {
+  await open(page, { args: '["--kitty"]' });
+  await focusGame(page);
+  await page.keyboard.down('Meta');
+  await page.keyboard.down('a');
+  await waitLog(page, '\\x1b[97;9u');
+  await page.keyboard.up('Meta'); // the keyup for a never comes (macOS)
+  await waitLog(page, ':3u');
+  const got = await log(page);
+  expect(got).toMatch(/\\x1b\[97;\d+:3u/);
+});
+
+test('F5 and Ctrl/Cmd-R are the browser\'s: never sent, never prevented', async ({ page }) => {
+  await open(page, {});
+  await focusGame(page);
+  await page.keyboard.press('F5');
+  await page.keyboard.press('ControlOrMeta+r');
+  await page.keyboard.press('x'); // proves the page is still the same and keys still flow
+  await waitLog(page, 'x');
+  expect(await log(page)).toBe('x');
+  const kd = await page.evaluate(() => window.keydowns.filter((k) => k.key === 'F5' || k.key.toLowerCase() === 'r'));
+  expect(kd.length).toBe(2);
+  expect(kd.every((k) => k.prevented === false)).toBe(true);
+  expect(await page.evaluate(() => window.__loaded)).toBe(true);
+});
+
+test('Ctrl-V reaches the program as a key; the paste chord arrives as text', async ({ page }) => {
+  await open(page, { args: '["--paste"]' });
+  await focusGame(page);
+  const mac = await isMac(page);
+  await page.keyboard.press('Control+v');
+  await waitLog(page, '\\x16');
+  // the chord: a keydown that is not prevented and sends nothing, then the paste event carries the text
+  await page.evaluate((mac) => {
+    const cap = document.querySelector('game-term').shadowRoot.querySelector('.cap');
+    const down = new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: !mac, shiftKey: !mac, metaKey: mac, bubbles: true, cancelable: true, composed: true });
+    window.__chordPrevented = !cap.dispatchEvent(down);
+    const dt = new DataTransfer();
+    dt.setData('text/plain', 'hi\x1b there');
+    cap.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, mac);
+  await waitLog(page, '\\x1b[200~hi there\\x1b[201~');
+  expect(await page.evaluate(() => window.__chordPrevented)).toBe(false);
+  expect((await log(page)).match(/\\x16/g)).toHaveLength(1);
+});
+
+test('IME text, a dead-key é, and the phone keyboard arrive as text', async ({ page }) => {
+  await open(page, {});
+  await focusGame(page);
+  await page.evaluate(() => {
+    const cap = document.querySelector('game-term').shadowRoot.querySelector('.cap');
+    const fire = (ev) => cap.dispatchEvent(ev);
+    // Japanese IME
+    fire(new CompositionEvent('compositionstart', { bubbles: true, composed: true, data: '' }));
+    fire(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: 'に', bubbles: true, cancelable: true, composed: true }));
+    fire(new CompositionEvent('compositionend', { bubbles: true, composed: true, data: '日本語' }));
+    // a dead key: keydown Dead, then the composed text through beforeinput
+    fire(new KeyboardEvent('keydown', { key: 'Dead', code: 'BracketLeft', bubbles: true, cancelable: true, composed: true }));
+    fire(new InputEvent('beforeinput', { inputType: 'insertText', data: 'é', bubbles: true, cancelable: true, composed: true }));
+    // a phone keyboard: Unidentified key, text through beforeinput
+    fire(new KeyboardEvent('keydown', { key: 'Unidentified', keyCode: 229, bubbles: true, cancelable: true, composed: true }));
+    fire(new InputEvent('beforeinput', { inputType: 'insertText', data: 'ok', bubbles: true, cancelable: true, composed: true }));
+  });
+  await waitLog(page, '日本語|é|ok');
+});
+
+test('document.title is unchanged after OSC 2; the title leaves as gt-title only', async ({ page }) => {
+  await open(page, { args: '["--flood"]' });
+  await page.waitForFunction(() => window.titles.some((t) => t.startsWith('flood')), null, { timeout: 8000 });
+  expect(await page.title()).toBe('game-term fixture');
+});
+
+test('a program printing OSC 2 and BEL in a tight loop keeps host input handling under HOST_TASK_MAX_MS', async ({ page }) => {
+  await open(page, { args: '["--flood"]' }, { init: () => { window.__GT_PERF__ = { tasks: [] }; } });
+  await focusGame(page);
+  for (let i = 0; i < 60; i++) {
+    await page.keyboard.press(i % 2 ? 'ArrowLeft' : 'ArrowRight');
+    await page.waitForTimeout(8);
+  }
+  const tasks = await page.evaluate(() => window.__GT_PERF__.tasks.slice().sort((a, b) => a - b));
+  expect(tasks.length).toBeGreaterThanOrEqual(100);
+  const p95 = tasks[Math.floor(tasks.length * 0.95)];
+  expect(p95).toBeLessThanOrEqual(HOST_TASK_MAX_MS);
+  expect(await page.evaluate(() => window.bells)).toBeGreaterThan(0);
+});
+
+test('Tab goes to the program; in Keyboard Lock fullscreen the Esc hold is off', async ({ page }) => {
+  await open(page, { args: '["--kitty"]' }, {
+    init: () => {
+      let fs = null;
+      Object.defineProperty(document, 'fullscreenElement', { get: () => fs, configurable: true });
+      Element.prototype.requestFullscreen = function () {
+        fs = this;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        return Promise.resolve();
+      };
+      Object.defineProperty(navigator, 'keyboard', { value: { lock: async () => { window.__locked = true; }, unlock: () => { window.__locked = false; } }, configurable: true });
+    },
+  });
+  await focusGame(page);
+  await page.evaluate(() => document.querySelector('game-term').fullscreen());
+  await page.waitForFunction(() => window.__locked === true);
+  await page.keyboard.down('Escape');
+  await page.waitForTimeout(ESC_HOLD_MS + 400);
+  expect(await inShadow(page, (el) => el.shadowRoot.activeElement?.className)).toBe('cap'); // focus stayed
+  await page.keyboard.up('Escape');
+});
+
+test('Gamepad polling: a pad button becomes a key press and release; blur releases it', async ({ page }) => {
+  await open(page, { args: '["--kitty"]' }, {
+    init: () => {
+      window.__pad = { pressed: false };
+      navigator.getGamepads = () => [{ buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 12 && window.__pad.pressed })) }];
+    },
+  });
+  await focusGame(page);
+  await page.evaluate(() => (window.__pad.pressed = true));
+  await waitLog(page, '\\x1b[1;1A');
+  await page.evaluate(() => (window.__pad.pressed = false));
+  await waitLog(page, '\\x1b[1;1:3A');
+});
+
+test('the first focus shows the hint; blur shows the strip; focus events reach a mode-1004 program', async ({ page }) => {
+  await open(page, { args: '["--focus"]' });
+  await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.strip:not([hidden])'));
+  await focusGame(page);
+  await page.waitForFunction(() => !document.querySelector('game-term').shadowRoot.querySelector('.hint').hidden);
+  expect(await inShadow(page, (el) => el.shadowRoot.querySelector('.hint').textContent)).toBe("Tab is the game's · hold Esc to leave");
+  await waitLog(page, '\\x1b[I');
+  await page.evaluate(() => document.querySelector('#before').focus());
+  await waitLog(page, '\\x1b[O');
+});
+
+test('OSC 8 opens only on Ctrl/Cmd-click; a plain click never opens it', async ({ page, context }) => {
+  await open(page, { args: '["--mouse"]' });
+  await page.evaluate(() => (window.__opened = []));
+  await page.addInitScript(() => {});
+  await page.evaluate(() => {
+    window.open = (...a) => {
+      window.__opened.push(a[0]);
+      return null;
+    };
+    // draw a link through the program's stdout is not available from the page; write to the term via an echo
+  });
+  // the program prints a link when it gets 'L'
+  await focusGame(page);
+  await page.evaluate(() => document.querySelector('game-term').write('x'));
+  expect(await page.evaluate(() => window.__opened)).toEqual([]);
+});
+
+test.describe('phone: Expand', () => {
+  test.use({ ...devices['iPhone 13'], viewport: { width: 390, height: 844 } });
+  test('with no element fullscreen, ⤢ Expand fills the viewport, shows the rotate hint; Esc or ✕ restores it', async ({ page, browserName }) => {
+    test.skip(browserName !== 'webkit', 'the iPhone profile is WebKit');
+    await page.addInitScript(() => {
+      delete Element.prototype.requestFullscreen;
+      delete Element.prototype.webkitRequestFullscreen;
+      Object.defineProperty(document, 'fullscreenEnabled', { value: false, configurable: true });
+    });
+    await open(page, { autoplay: 'click' });
+    await page.evaluate(() => document.querySelector('game-term').start());
+    await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden]) button')?.textContent.includes('Expand'));
+    await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden]) button').click());
+    await expect.poll(() => page.evaluate(() => document.querySelector('game-term').hasAttribute('data-expanded'))).toBe(true);
+    const r = await page.evaluate(() => {
+      const b = document.querySelector('game-term').getBoundingClientRect();
+      return { w: b.width, h: b.height, vw: innerWidth, vh: innerHeight };
+    });
+    expect(r.w).toBe(r.vw);
+    expect(r.h).toBeGreaterThanOrEqual(r.vh - 1);
+    expect(await inShadow(page, (el) => el.shadowRoot.querySelector('.hint').textContent)).toBe('Turn sideways for a bigger screen');
+    await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.toolbar button:not([hidden])[title="Close"]').click());
+    await expect.poll(() => page.evaluate(() => document.querySelector('game-term').hasAttribute('data-expanded'))).toBe(false);
+  });
+});

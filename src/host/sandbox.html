@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>nitrocade sandbox</title>
+<!-- The jail: a page with no content that only creates the program worker. Loaded in an iframe with
+     sandbox="allow-scripts", so its origin is opaque. It runs nothing unless it really is sandboxed
+     (self.origin === "null") and takes exactly one init, only from window.parent. Phase 5 wrote this
+     bootstrap; Phase 6 owns its hardening (runner hash checks, abuse tests, the served copy). -->
+<script>
+(() => {
+  if (self.origin !== 'null') return;
+  let used = false;
+  addEventListener('message', (e) => {
+    const m = e.data;
+    if (used || e.source !== parent || !m || m.t !== 'init') return;
+    used = true;
+    try {
+      // The CSP goes in before any blob or worker exists, so blob workers inherit it.
+      const meta = document.createElement('meta');
+      meta.httpEquiv = 'Content-Security-Policy';
+      meta.content = "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src " + (m.net && m.net.length ? m.net.join(' ') : "'none'");
+      document.head.append(meta);
+      const worker = new Worker(URL.createObjectURL(new Blob([m.workerSource], { type: 'text/javascript' })));
+      worker.onerror = (ev) => parent.postMessage({ t: 'worker-error', message: String(ev.message || 'the program worker failed to start') }, '*');
+      const init = m.init;
+      const transfer = [init.control, init.output, ...init.inputs];
+      if (init.program.bytes) transfer.push(init.program.bytes.buffer);
+      worker.postMessage(init, transfer);
+    } catch (err) {
+      parent.postMessage({ t: 'worker-error', message: String(err && err.message || err) }, '*');
+    }
+  });
+  parent.postMessage({ t: 'ready' }, '*');
+})();
+</script>
