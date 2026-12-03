@@ -95,6 +95,19 @@ test('checkTree passes when src/core is absent', () => {
   assert.deepEqual(checkTree(root), []);
 });
 
+test('checkTree skips *.test.mjs but still flags a non-test core file importing node:test', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nitrocade-scratch-core-'));
+  mkdirSync(join(root, 'src', 'core'), { recursive: true });
+  const body = "import { test } from 'node:test';\nimport { X } from '../knobs.mjs';\nexport const t = Date.now();\n";
+  writeFileSync(join(root, 'src', 'core', 'keys.test.mjs'), body);
+  writeFileSync(join(root, 'src', 'core', 'ok.mjs'), 'export const ok = 1;\n');
+  assert.deepEqual(checkTree(root), []);
+  writeFileSync(join(root, 'src', 'core', 'helper.mjs'), "import { test } from 'node:test';\n");
+  const problems = checkTree(root);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /src\/core\/helper\.mjs: imports "node:test"/);
+});
+
 test('checkTree reports a violation inside src/core', () => {
   const root = mkdtempSync(join(tmpdir(), 'nitrocade-scratch-core-'));
   mkdirSync(join(root, 'src', 'core'), { recursive: true });
