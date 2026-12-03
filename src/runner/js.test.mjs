@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createIo, channel, linkModules, lockdown, workerSource, exitCode, ExitSignal, describeError, LOCKED_GLOBALS, trackTimers, omitCredentials,
+  createIo, channel, lockdown, exitCode, ExitSignal, describeError, LOCKED_GLOBALS, trackTimers, omitCredentials,
 } from './js.mjs';
+import { linkModules, workerSource } from './worker-source.mjs';
 import { main as clikitApp } from '../../e2e/fixtures/js/clikit-app.mjs';
 
 const enc = new TextEncoder();

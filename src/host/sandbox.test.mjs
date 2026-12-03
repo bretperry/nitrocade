@@ -138,7 +138,7 @@ test('sandbox.html carries exactly this bootstrap, and integrity.mjs the hashes 
   assert.equal(readFileSync(new URL('./sandbox.html', import.meta.url), 'utf8'), want.sandboxHtml, 'run node scripts/integrity.mjs');
   assert.equal(readFileSync(new URL('./integrity.mjs', import.meta.url), 'utf8'), want.integrityText, 'run node scripts/integrity.mjs');
   // the whole runner graph is listed: both runners and what they import
-  assert.deepEqual(Object.keys(INTEGRITY).sort(), ['knobs.mjs', 'runner/js.mjs', 'runner/wasi.mjs']);
+  assert.deepEqual(Object.keys(INTEGRITY).sort(), ['knobs.mjs', 'runner/js.mjs', 'runner/wasi.mjs', 'runner/worker-source.mjs']);
   for (const v of Object.values(INTEGRITY)) assert.match(v, /^sha384-[A-Za-z0-9+/]{64}$/);
 });
 

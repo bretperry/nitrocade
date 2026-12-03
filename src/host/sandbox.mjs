@@ -5,11 +5,9 @@
 //   assetBase    where the entry's chunks, workers, and sandbox.html live: beside the entry, at the exact
 //                version baked into it (a `@1` range is pinned, so one page never mixes versions)
 //   chunkIntegrity  the SRI hash baked into the entry (integrity.mjs) for a chunk URL, or null
-// Known limit until Phase 8a: the hash covers only the runner's text fetch (what the jail runs).
-// runner/js.mjs and knobs.mjs also load, unverified, through the entry's own module graph (element.mjs
-// imports workerSource from runner/js.mjs), so a CDN or a MITM that serves different bytes per request
-// type could change that copy; and the term worker is still a module URL. Phase 8a builds the runner
-// and the worker into one hashed artifact inside the entry.
+// The built entry (dist/game-term.js, scripts/build.mjs) bakes INTEGRITY with the term worker's hash too:
+// the host fetches dist/term-worker.js with that hash and makes a blob worker from the verified text,
+// like the runner chunks. Unbuilt (src/), INTEGRITY has no term worker and it loads as a module URL.
 
 import { INTEGRITY } from './integrity.mjs';
 import { exactBase } from './url-policy.mjs';
@@ -64,10 +62,16 @@ export function bootstrap(win) {
 /** The jail's CSP for a validated net list (bootstrap builds the same string inline). */
 export const sandboxCsp = (net) => `default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src ${net.length ? net.join(' ') : "'none'"}`;
 
-/** The package's asset root (src/ in this repo; dist/ once Phase 8a builds), at the exact version. */
-export const assetBase = () => exactBase(new URL('../', import.meta.url).href, VERSION);
-export const sandboxUrl = () => new URL('host/sandbox.html', assetBase()).href;
-export const termWorkerUrl = () => new URL('host/term-worker.mjs', assetBase());
+// build:layout (scripts/build.mjs rewrites this block for dist/, where the entry sits beside its chunks)
+const ROOT = '../'; // the asset root, relative to this file
+const SANDBOX_PATH = 'host/sandbox.html';
+const TERM_WORKER_PATH = 'host/term-worker.mjs';
+// build:layout end
+
+/** The package's asset root (src/ here; dist/, beside the entry, once built), at the exact version. */
+export const assetBase = () => exactBase(new URL(ROOT, import.meta.url).href, VERSION);
+export const sandboxUrl = () => new URL(SANDBOX_PATH, assetBase()).href;
+export const termWorkerUrl = () => new URL(TERM_WORKER_PATH, assetBase());
 export const runnerUrl = (kind) => new URL(kind === 'wasm' ? 'runner/wasi.mjs' : 'runner/js.mjs', assetBase()).href;
 
 /** The SRI hash for a chunk URL under base (default assetBase()), or null when it isn't one of ours. */

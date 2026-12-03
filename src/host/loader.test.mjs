@@ -231,11 +231,11 @@ test('wasm by extension, by type, or by sniffing; a non-wasm .wasm is GT_BAD_PRO
 
 test("the runner's own graph loads with allowNonLiteral, and only with it", async () => {
   const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
-  const files = { '/src/runner/wasi.mjs': read('runner/wasi.mjs'), '/src/runner/js.mjs': read('runner/js.mjs'), '/src/knobs.mjs': read('knobs.mjs') };
+  const files = { '/src/runner/wasi.mjs': read('runner/wasi.mjs'), '/src/runner/js.mjs': read('runner/js.mjs'), '/src/runner/worker-source.mjs': read('runner/worker-source.mjs'), '/src/knobs.mjs': read('knobs.mjs') };
   const url = 'https://games.example/src/runner/wasi.mjs';
   await badProgram(loadProgram(url, { fetch: site(files) }), /can't follow/);
   const p = await loadProgram(url, { fetch: site(files), allowNonLiteral: true });
-  assert.deepEqual(p.modules.map((m) => new URL(m.url).pathname), ['/src/knobs.mjs', '/src/runner/js.mjs', '/src/runner/wasi.mjs']);
+  assert.deepEqual(p.modules.map((m) => new URL(m.url).pathname), ['/src/knobs.mjs', '/src/runner/worker-source.mjs', '/src/runner/js.mjs', '/src/runner/wasi.mjs']);
 });
 
 test('fetches send no credentials; a redirect to another origin is GT_BLOCKED_SRC', async () => {

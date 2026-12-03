@@ -6,3 +6,4 @@ e2e/fixtures/wasi/*/target/
 e2e/fixtures/wasi/*/Cargo.lock
 *.log
 .DS_Store
+dist/

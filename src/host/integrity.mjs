@@ -3,6 +3,7 @@
 // ride inside it. Do not edit: run node scripts/integrity.mjs (src/host/sandbox.test.mjs fails on drift).
 export const INTEGRITY = Object.freeze({
   'knobs.mjs': 'sha384-3QUZURPnNyO9jcdClFCOT6lNWYz4SFgckHWyAphHEZ0eEdF3/GiCahrX1Ilw617O',
-  'runner/js.mjs': 'sha384-B6AOo+OPsW2fInNjj9GHPm4dX3eOxxEdBMRWP+p/Rjon71wuAt/y46A+nQ4eaiQ4',
+  'runner/js.mjs': 'sha384-B1HXos9wzo29vRsmmt1unvLLrwAVs1ieedv6eViCLswYrPIGP54FrdA46igFllkn',
   'runner/wasi.mjs': 'sha384-dUy4dEbIR1oLzlBBmHEcXW9faJBD+nsE7p89h7SEQQ1hTO2FjTxi36WOHBSRS4zV',
+  'runner/worker-source.mjs': 'sha384-UbqNvcs1Zd7g2Qi2mL6TxdQgZrH3OBjCEx3sQHW3bQofE5yhvUIC08mQSRj4O7wi',
 });

@@ -496,7 +496,7 @@ test.describe('chunks: integrity and exact version', () => {
     expect(await page.evaluate(() => window.done)).toEqual(['running', 'running']);
     const log = await (await request.get(`${PAGE_O}/__cdn`)).json();
     const at = (v, p) => log.includes(`/cdn/nitrocade@${v}/src/${p}`);
-    for (const p of ['host/sandbox.html', 'host/term-worker.mjs', 'runner/js.mjs', 'runner/wasi.mjs']) expect(at('0.0.0', p), p).toBe(true);
+    for (const p of ['host/sandbox.html', 'host/term-worker.mjs', 'runner/js.mjs', 'runner/wasi.mjs']) expect(at('1.0.0', p), p).toBe(true);
     // runner/js.mjs and knobs.mjs also sit in the entry's own static graph (one file after Phase 8a's build), so only these are chunk-only.
     for (const p of ['host/sandbox.html', 'host/term-worker.mjs', 'runner/wasi.mjs']) expect(at('1', p), p).toBe(false);
   });

@@ -1,14 +1,37 @@
 {
   "name": "nitrocade",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Terminal games in a browser, no server",
   "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bretperry/nitrocade.git"
+  },
+  "homepage": "https://github.com/bretperry/nitrocade#readme",
+  "bugs": "https://github.com/bretperry/nitrocade/issues",
+  "keywords": ["terminal", "web-component", "games", "wasi", "tui", "cli-kit"],
+  "main": "dist/game-term.js",
+  "module": "dist/game-term.js",
+  "unpkg": "dist/game-term.js",
+  "exports": {
+    ".": "./dist/game-term.js",
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
+  "sideEffects": true,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22"
   },
   "packageManager": "pnpm@10.33.0",
   "scripts": {
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/preview.mjs",
     "test": "node --test",
     "check": "node --test"
   },

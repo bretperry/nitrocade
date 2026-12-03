@@ -9,7 +9,7 @@ import { MAX_COLS, MAX_ROWS } from '../core/limits.mjs';
 import { createInput } from './input.mjs';
 import { createLifecycle } from './lifecycle.mjs';
 import { fileName, gtError, loadProgram } from './loader.mjs';
-import { workerSource } from '../runner/js.mjs';
+import { workerSource } from '../runner/worker-source.mjs';
 import { spawnProgram } from './spawn.mjs';
 import { chunkIntegrity, runnerUrl, sandboxUrl, termWorkerUrl } from './sandbox.mjs';
 import { CSS } from './styles.mjs';
