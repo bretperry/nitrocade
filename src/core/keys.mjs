@@ -11,7 +11,10 @@
 // - Any nonzero flag selects the CSI form for functional keys, so arrows stay CSI A under DECCKM once a program
 //   enabled kitty flags; DECCKM (SS3 arrows, Home, End; SS3 F1-F4) applies only to legacy encoding.
 // - Legacy encoding drops Cmd/Win chords (meta): a terminal has no byte for them.
-// - Release of Enter, Tab and Backspace is reported only when modified, or with flag 8.
+// - Lock modifiers (caps, num): spec, "Disambiguate escape codes": "not reported for text producing keys" without
+//   flag 8. Functional keys carry them under flag 1 or 8. The spec does not say whether flag 2 alone adds them to
+//   functional keys; here it does not (checked 2026-12-03 against a model summary of the page, not its verbatim text).
+// - Release of Enter, Tab and Backspace is reported only with flag 8 (spec, "Disambiguate escape codes").
 
 export const KITTY_DISAMBIGUATE = 1;
 export const KITTY_EVENT_TYPES = 2;
@@ -190,8 +193,8 @@ export function encodeKey(ev, { flags = 0, decckm = false } = {}) {
   if (key === "Enter" || key === "Tab" || key === "Backspace") {
     const code = key === "Enter" ? 13 : key === "Tab" ? 9 : 127;
     const chord = ev.shift || ev.alt || ev.ctrl || ev.meta;
+    if (t === 3 && !all) return "";
     if (all || (disambig && chord)) return seq(code, "u", modBits(ev, true), t);
-    if (disambig && t === 3) return "";
     if (key === "Tab" && ev.shift && !ev.alt && !ev.ctrl) return "\x1b[Z";
     const base = key === "Enter" ? "\r" : key === "Tab" ? "\t" : ev.ctrl ? "\x08" : "\x7f";
     return ev.alt ? "\x1b" + base : base;
@@ -210,7 +213,7 @@ export function encodeKey(ev, { flags = 0, decckm = false } = {}) {
     const text = f & KITTY_ASSOC_TEXT && t !== 3 && !chord ? textField(key) : "";
     return seq(baseCode(e, altGr), "u", modBits(e, true), t, text);
   }
-  if (disambig) return chord ? seq(baseCode(e, altGr), "u", modBits(e, true), t) : t === 3 ? "" : key;
+  if (disambig) return chord ? seq(baseCode(e, altGr), "u", modBits(e, false), t) : t === 3 ? "" : key;
   if (e.meta) return "";
   let s = key;
   if (e.ctrl) s = ctrlChar(key) ?? key;

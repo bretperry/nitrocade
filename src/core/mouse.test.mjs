@@ -73,8 +73,32 @@ test("X10 form without SGR: 32-offset bytes, release is button 3, cells past 95 
   assert.equal(m.encode(ev("press", "right", 9, 4), x10(1000)), `${ESC}[M"*%`);
   assert.equal(m.encode(ev("wheel", "up", 0, 0), x10(1000)), `${ESC}[M`.concat("`", "!!"));
   assert.equal(m.encode(ev("press", "left", 94, 94), x10(1000)), `${ESC}[M \x7f\x7f`);
-  assert.equal(m.encode(ev("press", "left", 95, 0), x10(1000)), "");
   assert.equal(m.encode(ev("move", "left", 0, 0), x10(1002)), `${ESC}[M@!!`);
+});
+
+test("X10 form reaches xterm's limit: cells 100 and 222 (1-based 223) send, 223 and 224 send nothing", () => {
+  const m = createMouseEncoder();
+  const x10 = { tracking: 1000, sgr: false };
+  const ch = (...n) => String.fromCharCode(...n);
+  assert.equal(m.encode(ev("press", "left", 100, 0), x10), `${ESC}[M ${ch(133)}!`);
+  assert.equal(m.encode(ev("press", "left", 0, 100), x10), `${ESC}[M !${ch(133)}`);
+  assert.equal(m.encode(ev("press", "left", 222, 222), x10), `${ESC}[M ${ch(255, 255)}`);
+  assert.equal(m.encode(ev("press", "left", 223, 0), x10), "");
+  assert.equal(m.encode(ev("press", "left", 0, 223), x10), "");
+  assert.equal(m.encode(ev("press", "left", 224, 5), x10), "");
+  assert.equal(m.encode(ev("release", "left", 224, 5), x10), "");
+  assert.equal(m.encode(ev("press", "left", 223, 0), { tracking: 1000, sgr: true }), `${ESC}[<0;224;1M`);
+  for (const c of m.encode(ev("press", "right", 222, 0, { ctrl: true, shift: true }), x10)) assert.ok(c.charCodeAt(0) <= 255);
+});
+
+test("a mode change rearms the motion dedupe: 1002 SGR then 1003 non-SGR at the same cell reports", () => {
+  const m = createMouseEncoder();
+  const drag = ev("move", "left", 4, 4);
+  assert.equal(m.encode(drag, sgr(1002)), `${ESC}[<32;5;5M`);
+  assert.equal(m.encode(drag, sgr(1002)), "");
+  assert.equal(m.encode(drag, { tracking: 1003, sgr: false }), `${ESC}[M@%%`);
+  assert.equal(m.encode(drag, { tracking: 1003, sgr: false }), "");
+  assert.equal(m.encode(drag, sgr(1003)), `${ESC}[<32;5;5M`);
 });
 
 test("bad input sends nothing and never throws", () => {

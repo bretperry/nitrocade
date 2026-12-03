@@ -97,8 +97,19 @@ test("kitty flag 1: the spec's disambiguation examples", () => {
   assert.equal(enc(k("1", { ctrl: true }), f), `${ESC}[49;5u`);
   assert.equal(enc(k("!", { ctrl: true, shift: true, code: "Digit1" }), f), `${ESC}[49;6u`);
   assert.equal(enc(k("a", { meta: true }), f), `${ESC}[97;9u`);
-  assert.equal(enc(k("a", { ctrl: true, capsLock: true }), f), `${ESC}[97;69u`);
   assert.equal(enc(k("a", { capsLock: true }), f), "a");
+});
+
+// Spec, "Disambiguate escape codes": lock modifiers are "not reported for text producing keys" without flag 8.
+// "Modifiers": the lock bit (64, 128) is set when the lock is on. Spec text read via a model summary on 2026-12-03.
+test("kitty lock modifiers: absent on text keys under flag 1, present under flag 8 and on functional keys", () => {
+  assert.equal(enc(k("a", { ctrl: true, capsLock: true, numLock: true }), { flags: D }), `${ESC}[97;5u`);
+  assert.equal(enc(k("a", { ctrl: true, capsLock: true }), { flags: D | A }), `${ESC}[97;69u`);
+  assert.equal(enc(k("a", { capsLock: true, numLock: true }), { flags: D | A }), `${ESC}[97;193u`);
+  assert.equal(enc(k("ArrowUp", { capsLock: true }), { flags: D }), `${ESC}[1;65A`);
+  assert.equal(enc(k("Enter", { shift: true, numLock: true }), { flags: D }), `${ESC}[13;130u`);
+  // The spec does not say flag 2 alone adds locks to functional keys; it does not here (unverified).
+  assert.equal(enc(k("ArrowUp", { capsLock: true }), { flags: E }), `${ESC}[A`);
 });
 
 test("kitty flag 1: Enter, Tab, Backspace stay legacy unless modified", () => {
@@ -110,6 +121,12 @@ test("kitty flag 1: Enter, Tab, Backspace stay legacy unless modified", () => {
   assert.equal(enc(k("Tab", { shift: true }), f), `${ESC}[9;2u`);
   assert.equal(enc(k("Backspace", { ctrl: true }), f), `${ESC}[127;5u`);
   assert.equal(enc(k("Enter", { type: "release" }), f), "");
+  // Spec: no release for Enter, Tab, Backspace "unless Report all keys as escape codes" (flag 8), modified or not.
+  const f2 = { flags: D | E };
+  assert.equal(enc(k("Enter", { shift: true, type: "release" }), f2), "");
+  assert.equal(enc(k("Tab", { shift: true, type: "release" }), f2), "");
+  assert.equal(enc(k("Backspace", { ctrl: true, type: "release" }), f2), "");
+  assert.equal(enc(k("Enter", { shift: true }), f2), `${ESC}[13;2u`);
 });
 
 test("kitty flag 1: functional keys use CSI forms, DECCKM ignored", () => {

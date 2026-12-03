@@ -156,7 +156,8 @@ export function checkSource(filePath, source) {
 }
 
 /**
- * Walks root/src/core and checks every .mjs/.js file. Passes when src/core is absent.
+ * Walks root/src/core and checks every .mjs/.js file except *.test.mjs / *.test.js (tests import node:test and
+ * the knobs). Passes when src/core is absent.
  * @param {string} root repo root
  * @returns {string[]}
  */
@@ -168,7 +169,7 @@ export function checkTree(root) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (/\.(mjs|js)$/.test(entry.name)) {
+      else if (/\.(mjs|js)$/.test(entry.name) && !/\.test\.(mjs|js)$/.test(entry.name)) {
         const rel = relative(root, full).split(sep).join('/');
         problems.push(...checkSource(rel, readFileSync(full, 'utf8')));
       }

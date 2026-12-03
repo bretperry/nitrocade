@@ -6,16 +6,19 @@
 // Event: {action: "press"|"release"|"move"|"wheel", button, x, y (0-based cell), shift, alt, ctrl}.
 // button: "left" | "middle" | "right"; on a move, the button held or "none"; on a wheel, the direction
 // "up" | "down" | "wheel-left" | "wheel-right".
-// Without SGR the X10 form stays 7-bit, so cells past column or row 95 are dropped; programs that need more ask for 1006.
+// Without SGR the report is xterm's classic form: ESC [ M then three bytes, each value + 32. A 1-based cell past 223
+// (0-based x or y past 222) does not fit a byte, so nothing is sent; programs that need more ask for 1006.
+// The returned string's characters are those bytes (code units 32..255): the host must write them as Latin-1,
+// not UTF-8, or values past 127 become two bytes.
 
 const BUTTON = { left: 0, middle: 1, right: 2, none: 3 };
 const WHEEL = { up: 64, down: 65, "wheel-left": 66, "wheel-right": 67 };
 const MOTION = 32;
-const X10_MAX_CELL = 94; // 32 + (cell + 1) must stay <= 127
+const X10_MAX_CELL = 222; // 0-based; 32 + (cell + 1) must stay <= 255
 
 /** @returns {{encode(ev: object, modes: {tracking: number, sgr: boolean}): string, reset(): void}} */
 export function createMouseEncoder() {
-  let last = null; // "x,y,cb" of the last motion report
+  let last = null; // "tracking,sgr,x,y,cb" of the last motion report: a mode change rearms the dedupe
 
   function encode(ev, { tracking = 0, sgr = false } = {}) {
     if (tracking !== 1000 && tracking !== 1002 && tracking !== 1003) return "";
@@ -44,7 +47,7 @@ export function createMouseEncoder() {
         if (tracking === 1000 || (none && tracking === 1002)) return "";
         if (!none && !(ev.button in BUTTON)) return "";
         cb = (none ? 3 : BUTTON[ev.button]) + MOTION + mods;
-        const id = `${x},${y},${cb}`;
+        const id = `${tracking},${sgr},${x},${y},${cb}`;
         if (id === last) return "";
         last = id;
         return report(cb, x, y, "M", sgr);
