@@ -41,3 +41,12 @@ export const SCROLLBACK_LINES = 1000;
 
 /** Smallest cell size in pixels before the "Too small" overlay shows. */
 export const MIN_CELL_PX = 6;
+
+/** stdin bytes the program worker holds while the program isn't reading; the oldest drop past it. */
+export const STDIN_HELD_MAX = 1000000;
+
+/** Buffered program output, in bytes, that is sent at once instead of at the end of the task. */
+export const STDOUT_FLUSH_BYTES = 65536;
+
+/** Linear memory reserved for an Asyncify program's saved stack, in bytes (whole 64 KiB pages). */
+export const ASYNCIFY_DATA_BYTES = 65536;

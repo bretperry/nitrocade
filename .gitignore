@@ -2,5 +2,7 @@ node_modules/
 test-results/
 playwright-report/
 coverage/
+e2e/fixtures/wasi/*/target/
+e2e/fixtures/wasi/*/Cargo.lock
 *.log
 .DS_Store
