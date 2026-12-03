@@ -4,7 +4,7 @@
 // the program's view of its own requests. Origins: the page, "evil" (port + 1), "other" (port + 2).
 
 import { test, expect } from '@playwright/test';
-import { DIST, SANDBOX_PATH } from './dist.mjs';
+import { DIST, PLAY_PATH, SANDBOX_PATH } from './dist.mjs';
 
 const PORT = Number(process.env.E2E_PORT || 4317);
 const PAGE_O = `http://127.0.0.1:${PORT}`;
@@ -359,7 +359,7 @@ test.describe('hostile program: terminal channels to the page', () => {
 test.describe('play.html', () => {
   const play = async (page, hash, { allow } = {}) => {
     if (allow !== undefined) {
-      await page.route('**/play.html', async (route) => {
+      await page.route(`**${PLAY_PATH}`, async (route) => {
         const res = await route.fetch();
         const body = (await res.text()).replace(/<meta name="nitrocade-allow" content="[^"]*">/, `<meta name="nitrocade-allow" content="${allow}">`);
         await route.fulfill({ response: res, body });
@@ -370,13 +370,14 @@ test.describe('play.html', () => {
       document.addEventListener('gt-title', (e) => window.titles.push(e.detail.title));
     });
     await page.goto('about:blank');
-    await page.goto(`/play.html#${hash}`);
+    await page.goto(`${PLAY_PATH}#${hash}`);
     await page.waitForFunction(() => document.querySelector('game-term'));
     // play.html waits for a click (autoplay=click), except for a src it won't run: that errors at once.
     await page.evaluate(() => document.querySelector('game-term').state === 'idle' && document.querySelector('game-term').start());
     await settled(page);
   };
-  const src = (s) => `src=${encodeURIComponent(s)}`;
+  // A site-relative path, so it means the same from /play.html and /dist/play.html.
+  const src = (s) => `src=${encodeURIComponent(/^(?:[a-z]+:|\/)/i.test(s) ? s : `/${s}`)}`;
 
   test('a same-origin src plays, sandboxed, with the program title shown prefixed in play.html\'s own UI', async ({ page }) => {
     await play(page, src('e2e/fixtures/js/keylog.mjs'));

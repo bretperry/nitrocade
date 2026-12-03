@@ -26,7 +26,7 @@ function cspError(e, what) {
  * @param {object} o
  * @param {'sandbox' | 'direct'} o.mode
  * @param {string} o.sandboxUrl absolute URL of sandbox.html
- * @param {string} o.workerSource the program worker's classic script text (runner/js.mjs workerSource())
+ * @param {string} o.workerSource the program worker's classic script text (runner/worker-source.mjs workerSource())
  * @param {object} o.init the worker's init message (ports inside); o.transfer lists what to transfer
  * @param {any[]} o.transfer
  * @param {string[]} o.net connect-src origins for the jail ([] = none)

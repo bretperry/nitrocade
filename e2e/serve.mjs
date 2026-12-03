@@ -14,8 +14,8 @@
 //   /__cdn                  that log, as JSON
 //   ?tpl=<text> on a .mjs   replaces the literal /*TPL*/null in it with <text> as a JS string
 //   ?csp=<policy> on .html  serves it with that Content-Security-Policy (e2e/fallback.spec.mjs)
-// With E2E_DIST=1 the entry (src/host/game-term.mjs) and /play.html redirect to the built dist/game-term.js and
-// /dist/play.html, so every spec runs against the build (e2e/dist.mjs).
+// With E2E_DIST=1 the entry (src/host/game-term.mjs) redirects to the built dist/game-term.js, so every spec runs
+// against the build (e2e/dist.mjs gives the specs the dist paths of play.html and sandbox.html).
 
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
@@ -65,10 +65,6 @@ function handler(p) {
     }
     let pathname = decodeURIComponent(url.pathname);
     if (process.env.E2E_DIST) {
-      if (pathname === '/play.html') {
-        res.writeHead(302, { location: '/dist/play.html', 'cache-control': 'no-store' }).end();
-        return;
-      }
       // A redirect, not a rewrite: the module's own URL (import.meta.url) must be dist/, where its chunks are.
       if (/\/src\/host\/game-term\.mjs$/.test(pathname)) {
         res.writeHead(302, { location: pathname.replace(/\/src\/host\/game-term\.mjs$/, '/dist/game-term.js'), 'cache-control': 'no-store' }).end();

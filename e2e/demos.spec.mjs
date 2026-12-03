@@ -2,8 +2,9 @@
 // Screen text is read through the element's screen-reader rows (".sr" in its shadow root).
 
 import { test, expect } from '@playwright/test';
+import { PLAY_PATH } from './dist.mjs';
 
-const PAGE = (src) => `/play.html#src=${encodeURIComponent(src)}`;
+const PAGE = (src) => `${PLAY_PATH}#src=${encodeURIComponent(src)}`;
 const sr = (page) => page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.sr')?.textContent ?? '');
 const stateOf = (page) => page.evaluate(() => document.querySelector('game-term').state);
 

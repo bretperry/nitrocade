@@ -1,11 +1,11 @@
 // Byte harness for the runner specs: plays the host and the term worker around one program worker,
 // with no sandbox frame and no renderer. It loads the program with host/loader.mjs, makes the
-// classic blob worker from runner/js.mjs workerSource(), and wires the same ports the element will:
+// classic blob worker from runner/worker-source.mjs workerSource(), and wires the same ports the element will:
 // control (host), output (term worker), and two inputs (host keys; term-worker replies and ticks).
 // State lives on window.gt for the specs to read.
 
 import { loadProgram } from '../../src/host/loader.mjs';
-import { workerSource } from '../../src/runner/js.mjs';
+import { workerSource } from '../../src/runner/worker-source.mjs';
 
 const enc = new TextEncoder();
 const runnerUrl = (kind) => new URL(kind === 'wasm' ? '../../src/runner/wasi.mjs' : '../../src/runner/js.mjs', import.meta.url).href;
