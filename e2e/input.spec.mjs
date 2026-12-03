@@ -9,7 +9,7 @@ const PAGE = '/e2e/fixtures/host/index.html';
 
 async function open(page, attrs, { init } = {}) {
   if (init) await page.addInitScript(init);
-  const q = encodeURIComponent(JSON.stringify({ src: 'js/keylog.mjs', autoplay: 'now', cols: '80', rows: '24', ...attrs }));
+  const q = encodeURIComponent(JSON.stringify({ src: '../js/keylog.mjs', autoplay: 'now', cols: '80', rows: '24', ...attrs }));
   await page.goto(`${PAGE}?attrs=${q}`);
   await page.waitForFunction(() => window.ready);
   await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
@@ -49,8 +49,8 @@ test.describe('keyboard and focus', () => {
     await page.keyboard.up('Escape');
     const got = await log(page);
     expect(got).toBe('\\x1b');
-    // the toolbar has the focus: Tab walks its buttons, then leaves the element
-    for (let i = 0; i < 6; i++) await page.keyboard.press('Tab');
+    // the toolbar is one tab stop: the next Tab leaves the element
+    await page.keyboard.press('Tab');
     expect(await page.evaluate(() => document.activeElement.id)).toBe('after');
   });
 
@@ -62,12 +62,6 @@ test.describe('keyboard and focus', () => {
     await waitLog(page, '\\x1b');
     expect(await inShadow(page, (el) => el.shadowRoot.activeElement?.className)).toBe('cap');
   });
-
-  test('blur releases every held key', async ({ page }) => {
-    await open(page, { }, { });
-    await page.evaluate(() => document.querySelector('game-term').write('')); // no-op write is dropped
-    await page.close();
-  });
 });
 
 test('blur releases held keys (kitty event types)', async ({ page }) => {
@@ -75,7 +69,7 @@ test('blur releases held keys (kitty event types)', async ({ page }) => {
   await focusGame(page);
   await page.keyboard.down('a');
   await page.keyboard.down('ArrowLeft');
-  await waitLog(page, '\\x1b[1;1D');
+  await waitLog(page, '\\x1b[D');
   await page.evaluate(() => document.querySelector('#before').focus()); // the game loses focus with both keys down
   await waitLog(page, '\\x1b[97;1:3u'); // a released
   await waitLog(page, '\\x1b[1;1:3D'); // ArrowLeft released
@@ -200,7 +194,7 @@ test('Gamepad polling: a pad button becomes a key press and release; blur releas
   });
   await focusGame(page);
   await page.evaluate(() => (window.__pad.pressed = true));
-  await waitLog(page, '\\x1b[1;1A');
+  await waitLog(page, '\\x1b[A');
   await page.evaluate(() => (window.__pad.pressed = false));
   await waitLog(page, '\\x1b[1;1:3A');
 });
@@ -216,27 +210,40 @@ test('the first focus shows the hint; blur shows the strip; focus events reach a
   await waitLog(page, '\\x1b[O');
 });
 
-test('OSC 8 opens only on Ctrl/Cmd-click; a plain click never opens it', async ({ page, context }) => {
+test('OSC 8 opens only on Ctrl/Cmd-click, with the URL shown; a plain click never opens it', async ({ page }) => {
   await open(page, { args: '["--mouse"]' });
-  await page.evaluate(() => (window.__opened = []));
-  await page.addInitScript(() => {});
   await page.evaluate(() => {
+    window.__opened = [];
     window.open = (...a) => {
-      window.__opened.push(a[0]);
+      window.__opened.push(a);
       return null;
     };
-    // draw a link through the program's stdout is not available from the page; write to the term via an echo
   });
-  // the program prints a link when it gets 'L'
   await focusGame(page);
-  await page.evaluate(() => document.querySelector('game-term').write('x'));
+  await page.keyboard.press('L');
+  await page.waitForTimeout(400);
+  const at = await page.evaluate(() => {
+    const r = document.querySelector('game-term').shadowRoot.querySelector('canvas').getBoundingClientRect();
+    return { x: r.left + (r.width / 80) * 2.5, y: r.top + (r.height / 24) * 19.5 };
+  });
+  await page.mouse.click(at.x, at.y);
+  await page.waitForTimeout(300);
   expect(await page.evaluate(() => window.__opened)).toEqual([]);
+  const mod = (await isMac(page)) ? 'Meta' : 'Control';
+  await page.keyboard.down(mod);
+  await page.mouse.move(at.x + 1, at.y);
+  await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.strip').textContent.includes('https://example.test/x'));
+  await page.mouse.click(at.x, at.y);
+  await page.keyboard.up(mod);
+  await page.waitForFunction(() => window.__opened.length === 1);
+  expect(await page.evaluate(() => window.__opened[0])).toEqual(['https://example.test/x', '_blank', 'noopener,noreferrer']);
 });
 
 test.describe('phone: Expand', () => {
-  test.use({ ...devices['iPhone 13'], viewport: { width: 390, height: 844 } });
-  test('with no element fullscreen, ⤢ Expand fills the viewport, shows the rotate hint; Esc or ✕ restores it', async ({ page, browserName }) => {
-    test.skip(browserName !== 'webkit', 'the iPhone profile is WebKit');
+  const phone = devices['iPhone 13'];
+  test.skip(({ browserName }) => browserName !== 'webkit', 'the iPhone profile is WebKit');
+  test.use({ viewport: { width: 390, height: 844 }, userAgent: phone.userAgent, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  test('with no element fullscreen, ⤢ Expand fills the viewport, shows the rotate hint; Esc or ✕ restores it', async ({ page }) => {
     await page.addInitScript(() => {
       delete Element.prototype.requestFullscreen;
       delete Element.prototype.webkitRequestFullscreen;

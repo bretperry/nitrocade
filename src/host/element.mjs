@@ -41,7 +41,7 @@ function h(tag, props = {}, ...kids) {
 const kb = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 /** First "file:line" of a stack, for "snake.mjs:42". */
-function location(stack) {
+function stackLocation(stack) {
   const m = /([\w.\-]+\.(?:mjs|js)):(\d+)(?::\d+)?/.exec(String(stack ?? ''));
   return m ? `${m[1]}:${m[2]}` : '';
 }
@@ -89,6 +89,7 @@ export class GameTerm extends HTMLElement {
   #warnedNoSrc = false;
   #progress = null;
   #prevHtmlOverflow = '';
+  #lastCell = null;
   #capFocus = false;
   #toolbarFocus = false;
   #said = '';
@@ -244,6 +245,18 @@ export class GameTerm extends HTMLElement {
     const srBtn = btn('⌨︎', 'Screen reader mode', () => this.#toggleSr(), { 'aria-pressed': 'false' });
     const closeBtn = btn('✕', 'Close', () => this.#setExpanded(false), { hidden: true });
     toolbar.append(fsBtn, restartBtn, srBtn, closeBtn);
+    // One tab stop: after hold-Esc the next Tab leaves the element; the arrow keys walk the buttons.
+    const stops = () => [...toolbar.querySelectorAll('button:not([hidden])')];
+    toolbar.addEventListener('keydown', (e) => {
+      const b = stops();
+      const i = b.indexOf(e.target);
+      const to = e.key === 'ArrowRight' ? b[(i + 1) % b.length] : e.key === 'ArrowLeft' ? b[(i - 1 + b.length) % b.length] : e.key === 'Home' ? b[0] : e.key === 'End' ? b.at(-1) : null;
+      if (!to) return;
+      e.preventDefault();
+      for (const x of toolbar.querySelectorAll('button')) x.tabIndex = x === to ? 0 : -1;
+      to.focus();
+    });
+    for (const x of toolbar.querySelectorAll('button')) x.tabIndex = x === fsBtn ? 0 : -1;
     const box = h('div', { class: 'box', part: 'box' }, canvas, cap, gate, overlay, panel, tooSmall, strip, sr, hint, toolbar, live);
     overlay.remove();
     root.append(box);
@@ -300,7 +313,10 @@ export class GameTerm extends HTMLElement {
     box.addEventListener('pointerdown', (e) => this.#onPointer(e, 'press'));
     box.addEventListener('pointerup', (e) => this.#onPointer(e, 'release'));
     box.addEventListener('pointermove', (e) => this.#onPointer(e, 'move'));
-    box.addEventListener('pointerleave', () => this.#linkHover(null));
+    box.addEventListener('pointerleave', () => {
+      this.#lastCell = null;
+      this.#linkHover(null);
+    });
     box.addEventListener('wheel', (e) => this.#onWheel(e), { passive: false });
     box.addEventListener('contextmenu', (e) => {
       if (this.state === 'running' && this.#lc.state.modes.mouse) e.preventDefault();
@@ -711,7 +727,7 @@ export class GameTerm extends HTMLElement {
         break;
       case 'crash': {
         const e = m.error ?? {};
-        const where = location(e.stack);
+        const where = stackLocation(e.stack);
         this.#lc.dispatch({
           type: 'fail', runId,
           error: gtError('GT_CRASHED', `${run.name} crashed`, `${e.name ?? 'Error'}: ${e.message ?? ''}${where ? ` (${where})` : ''}`.trim(),
@@ -752,11 +768,13 @@ export class GameTerm extends HTMLElement {
       this.#setExpanded(false);
       return;
     }
+    if ((e.key === 'Control' || e.key === 'Meta') && this.#lastCell) this.#linkHover(this.#lastCell);
     if (this.#input.keydown(e)) e.preventDefault();
   }
 
   #onKeyup(e) {
     if (this.state !== 'running') return;
+    if (e.key === 'Control' || e.key === 'Meta') this.#linkHover(null);
     if (this.#input.keyup(e)) e.preventDefault();
   }
 
@@ -779,7 +797,9 @@ export class GameTerm extends HTMLElement {
 
   #leave() {
     // Hold-Esc: focus moves to the toolbar; the blur releases every held key.
-    const t = this.#els.toolbar.querySelector('button:not([hidden])');
+    const bs = [...this.#els.toolbar.querySelectorAll('button')];
+    const t = bs.find((b) => !b.hidden);
+    for (const b of bs) b.tabIndex = b === t ? 0 : -1;
     this.#els.toolbar.classList.add('show');
     t?.focus();
   }
@@ -846,6 +866,7 @@ export class GameTerm extends HTMLElement {
     if (e.target.closest?.('.toolbar, .panel')) return;
     const cell = this.#cell(e);
     if (!cell) return;
+    this.#lastCell = cell;
     const mod = e.ctrlKey || e.metaKey;
     if (action === 'press') {
       this.#els.cap.focus({ preventScroll: true });
@@ -1046,11 +1067,12 @@ export class GameTerm extends HTMLElement {
     box.classList.toggle('focused', this.#capFocus);
     box.classList.toggle('blurred', st === 'running' && !this.#capFocus && !this.#toolbarFocus);
     box.classList.toggle('crashed', crashed);
+    box.classList.toggle('too-small', !!showTooSmall);
     if (crashed) box.classList.add('has-frame');
     const link = strip.dataset.link;
     const unfocused = st === 'running' && !this.#capFocus && !this.#toolbarFocus;
     if (!link) {
-      strip.hidden = !unfocused;
+      strip.hidden = !unfocused || !!showTooSmall;
       if (unfocused) strip.replaceChildren(h('span', { text: 'Click to play · keys go to the page' }), h('span', { text: '⏸ focus lost' }));
     }
 

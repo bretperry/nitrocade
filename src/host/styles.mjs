@@ -3,7 +3,7 @@
 // expand, screen reader mode. Overlays and chrome follow the mockups' tokens.
 
 export const CSS = `
-:host { display: block; position: relative; width: 100%; contain: layout; --gt-bg: #0d0f14; --gt-fg: #e6e8ee; --gt-dim: #8a90a0;
+:host { display: block; position: relative; width: 100%; contain: layout; aspect-ratio: var(--gt-aspect, 48 / 30); --gt-bg: #0d0f14; --gt-fg: #e6e8ee; --gt-dim: #8a90a0;
   --gt-accent: #4fd1a5; --gt-err: #ff6b6b; --gt-focus: #6aa8ff; --gt-overlay: rgba(13,15,20,.82); --gt-chrome: #f3f4f8;
   --gt-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
 :host([hidden]) { display: none; }
@@ -15,6 +15,7 @@ export const CSS = `
 canvas { position: absolute; inset: 0; margin: auto; display: block; visibility: hidden; }
 .box.has-frame canvas { visibility: visible; }
 .box.blurred.has-frame canvas { opacity: .8; }
+.box.too-small canvas { visibility: hidden; }
 .cap { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; resize: none;
   overflow: hidden; background: transparent; color: transparent; caret-color: transparent; pointer-events: none; font-size: 16px; }
 .gate, .overlay { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; padding: 16px; }
