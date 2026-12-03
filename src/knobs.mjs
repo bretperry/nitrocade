@@ -25,10 +25,10 @@ export const BUNDLE_MAX_GZ = 60000;
 export const PARSE_MIN_MBPS = 50;
 
 /** Minimum parse throughput for emoji text with ZWJ, VS16, and flags, in megabytes per second. */
-export const PARSE_MIN_MBPS_EMOJI = 20;
+export const PARSE_MIN_MBPS_EMOJI = 30;
 
 /** Minimum parse throughput for CJK and Hangul text, in megabytes per second. */
-export const PARSE_MIN_MBPS_CJK = 20;
+export const PARSE_MIN_MBPS_CJK = 30;
 
 /** Load timeout before the page reports failure, in ms. */
 export const LOAD_TIMEOUT_MS = 30000;
