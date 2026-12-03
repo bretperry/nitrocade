@@ -44,7 +44,6 @@ export function width(s) {
 // Caches cover the BMP and SMP; rarer planes compute each time.
 const CACHE_SIZE = 0x20000;
 const widthCache = new Uint8Array(CACHE_SIZE); // 0 = not computed, else width + 1
-const plainCache = new Uint8Array(CACHE_SIZE); // 0 = not computed, 1 plain, 2 not
 
 /**
  * Columns one codepoint takes when it starts a cell: 0 (drop it), 1, or 2. Same as
@@ -63,44 +62,120 @@ export function cpWidth(cp) {
   return zero(cp) ? 0 : graphemeWidth(String.fromCodePoint(cp));
 }
 
-// One grapheme? The rules that join across codepoints (GB9c Indic conjuncts, GB11 ZWJ, GB12/13
-// flags) look back only within the cluster, so segmenting cluster + cp decides a join exactly as
-// width() would for the whole text.
+// One grapheme? Used to classify each codepoint once (cached) and for the rare Indic conjunct
+// rule; every other join is decided from the cached classes without allocating.
 function oneSegment(s) {
   const it = seg.segment(s)[Symbol.iterator]();
   it.next();
   return it.next().done;
 }
 
-const isHangul = (cp) =>
-  (cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0xa960 && cp <= 0xa97c) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xd7b0 && cp <= 0xd7fb);
-const isRI = (cp) => cp >= 0x1f1e6 && cp <= 0x1f1ff;
+// Grapheme_Cluster_Break classes (UAX #29), as this engine's Intl.Segmenter applies them.
+const OTHER = 1;
+const CONTROL = 2;
+const EXTEND = 3;
+const SPACING = 4; // SpacingMark
+const ZWJ = 5;
+const PREPEND = 6;
+const RI = 7;
+const L = 8;
+const V = 9;
+const T = 10;
+const LV = 11;
+const LVT = 12;
+const PICT = 13; // Extended_Pictographic (break class Other)
 
-/**
- * A codepoint with no joining role on either side (Grapheme_Cluster_Break Other or Control):
- * no rule joins it to a neighbor that also has none, so two plain codepoints in a row always
- * split and the screen skips the segmenter for them. Hangul jamo and regional indicators join
- * only each other, so they are never plain.
- */
-export function plainCp(cp) {
-  if (cp < 0x7f) return true;
-  const c = cp < CACHE_SIZE ? plainCache[cp] : 0;
-  if (c !== 0) return c === 1;
+const PICTO = /\p{Extended_Pictographic}/u;
+const classCache = new Uint8Array(CACHE_SIZE); // 0 = not computed
+
+function hangulClass(cp) {
+  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0xa960 && cp <= 0xa97c)) return L;
+  if ((cp >= 0x1160 && cp <= 0x11a7) || (cp >= 0xd7b0 && cp <= 0xd7c6)) return V;
+  if ((cp >= 0x11a8 && cp <= 0x11ff) || (cp >= 0xd7cb && cp <= 0xd7fb)) return T;
+  if (cp >= 0xac00 && cp <= 0xd7a3) return (cp - 0xac00) % 28 === 0 ? LV : LVT;
+  return 0;
+}
+
+// Classifies cp by probing the segmenter with neighbors whose classes are known.
+function probeClass(cp) {
+  if (cp === 0x200d) return ZWJ;
+  if (cp >= 0x1f1e6 && cp <= 0x1f1ff) return RI;
+  const h = hangulClass(cp);
+  if (h) return h;
   const ch = String.fromCodePoint(cp);
-  const plain = !isHangul(cp) && !isRI(cp) && !oneSegment(`a${ch}`) && !oneSegment(`${ch}a`);
-  if (cp < CACHE_SIZE) plainCache[cp] = plain ? 1 : 2;
-  return plain;
+  if (oneSegment(`a${ch}`)) {
+    // Extend or SpacingMark; only Extend may sit between a pictograph and a ZWJ (GB11)
+    return oneSegment(`\u{1f600}${ch}‍\u{1f600}`) ? EXTEND : SPACING;
+  }
+  if (oneSegment(`${ch}a`)) return PREPEND;
+  if (!oneSegment(`${ch}́`)) return CONTROL;
+  return PICTO.test(ch) ? PICT : OTHER;
+}
+
+function gcb(cp) {
+  if (cp < 0x7f) return cp < 0x20 ? CONTROL : OTHER;
+  if (cp >= CACHE_SIZE) return probeClass(cp);
+  let c = classCache[cp];
+  if (c === 0) classCache[cp] = c = probeClass(cp);
+  return c;
 }
 
 /**
- * Whether cp joins the cluster just printed, by the Intl.Segmenter rules width() uses, so the
- * screen's columns equal width() for the same text. Depends only on what came before, so the
+ * A codepoint with no joining role on either side (break class Other or Control): two plain
+ * codepoints in a row always split, so the screen skips the join check for them.
+ */
+export function plainCp(cp) {
+  const c = gcb(cp);
+  return c === OTHER || c === CONTROL || c === PICT;
+}
+
+// GB11: the cluster (ending in ZWJ) is a pictograph, then Extend*, then the ZWJ.
+function pictZwj(cluster) {
+  let i = cluster.length - 1; // the ZWJ (one UTF-16 unit)
+  while (i > 0) {
+    let cp = cluster.charCodeAt(i - 1);
+    let w = 1;
+    if (cp >= 0xdc00 && cp <= 0xdfff && i >= 2) {
+      cp = cluster.codePointAt(i - 2);
+      w = 2;
+    }
+    const c = gcb(cp);
+    if (c === PICT) return true;
+    if (c !== EXTEND) return false;
+    i -= w;
+  }
+  return false;
+}
+
+// GB12/13: an odd number of regional indicators ends the cluster (each is two UTF-16 units).
+function oddRI(cluster) {
+  let n = 0;
+  for (let i = cluster.length; i >= 2 && gcb(cluster.codePointAt(i - 2)) === RI; i -= 2) n++;
+  return n % 2 === 1;
+}
+
+/**
+ * Whether cp joins the cluster just printed, by the UAX #29 rules the engine's Intl.Segmenter
+ * (and so width()) applies, from cached break classes. Depends only on what came before, so the
  * result is the same however the bytes are chunked.
  * @param {number} prevCp the last codepoint of the cluster
  * @param {number} cp the codepoint arriving now
  * @param {string} cluster the cluster so far
  */
 export function joinsCluster(prevCp, cp, cluster) {
-  if (plainCp(prevCp) && plainCp(cp)) return false;
-  return oneSegment(cluster + String.fromCodePoint(cp));
+  const a = gcb(prevCp);
+  const b = gcb(cp);
+  if (a === CONTROL || b === CONTROL) return false; // GB4, GB5
+  if (b === EXTEND || b === ZWJ || b === SPACING) return true; // GB9, GB9a
+  if (a === PREPEND) return true; // GB9b
+  if (a === L) return b === L || b === V || b === LV || b === LVT; // GB6
+  if (a === LV || a === V) return b === V || b === T; // GB7
+  if (a === LVT || a === T) return b === T; // GB8
+  if (a === ZWJ && b === PICT) return pictZwj(cluster); // GB11
+  if (a === RI && b === RI) return oddRI(cluster); // GB12, GB13
+  // GB9c (Indic conjuncts: a consonant after a virama) is rare: ask the segmenter.
+  if ((a === EXTEND || a === ZWJ) && b === OTHER && cp >= 0x900 && cp <= 0x1cff) {
+    return oneSegment(cluster + String.fromCodePoint(cp));
+  }
+  return false; // GB999
 }

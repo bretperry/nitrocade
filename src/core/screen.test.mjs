@@ -407,18 +407,26 @@ test("DECRQM echoes the number sent and reports 1048 by saved state", () => {
   const s = term(10, 2);
   s.write("\x1b[?70000$p\x1b[?99999999999$p\x1b[70000$p\x1b[?1048$p\x1b7\x1b[?1048$p");
   assert.deepEqual(s.out.replies, ["\x1b[?70000;0$y", "\x1b[70000;0$y", "\x1b[?1048;2$y", "\x1b[?1048;1$y"]);
+  const alt = term(10, 2);
+  alt.write("\x1b[?1049h\x1b[?1048$p");
+  assert.deepEqual(alt.out.replies, ["\x1b[?1048;1$y"], "1049 saved the cursor, as xterm reports");
 });
 
 test("titles drop control and bidi characters", () => {
   const s = term(10, 2);
-  s.write("\x1b]2;a\u0085b‮c⁦d⁩e\u009bf\x1b\\");
-  assert.deepEqual(s.out.titles, ["abcdef"]);
+  const ch = (...cps) => String.fromCodePoint(...cps); // bidi controls built, never pasted
+  s.write(`\x1b]2;a${ch(0x85)}b${ch(0x202e)}c${ch(0x2066)}d${ch(0x2069)}e${ch(0x9b)}f${ch(0x200e)}g${ch(0x200f)}h${ch(0x61c)}i\x1b\\`);
+  assert.deepEqual(s.out.titles, ["abcdefghi"]);
 });
 
-test("REP after a combining mark repeats the base character", () => {
+test("REP repeats the whole last cluster", () => {
   const s = term(10, 2);
-  s.write("é\x1b[2b");
-  assert.deepEqual(text(s)[0], "éee");
+  s.write(`e${String.fromCodePoint(0x301)}\x1b[2b`);
+  assert.deepEqual(text(s)[0], `e${String.fromCodePoint(0x301)}`.repeat(3));
+  const h = term(10, 2);
+  h.write(`a${String.fromCodePoint(0x2764, 0xfe0f)}\x1b[2b`);
+  assert.deepEqual(text(h)[0], `a${String.fromCodePoint(0x2764, 0xfe0f).repeat(3)}`);
+  assert.deepEqual(pos(h), [8, 1], "each repeat is two columns wide");
 });
 
 test("bell", () => {

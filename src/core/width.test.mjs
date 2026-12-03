@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { width, cpWidth, graphemeWidth, joinsCluster, plainCp } from "./width.mjs";
-import { term, text } from "./testkit.mjs";
+import { rng, term, text } from "./testkit.mjs";
 
 const GOLDEN = [
   ["hello", 5],
@@ -71,6 +71,32 @@ test("the screen's columns equal cli-kit's width() on the corpus, whole and code
       else t.write(s);
       assert.equal(t.x, w, `${JSON.stringify(s)}${bytewise ? " bytewise" : ""}`);
     }
+  }
+});
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// A grapheme that starts with a zero-width codepoint and holds VS16 (no base for it to modify):
+// cli-kit counts it 2 columns; the screen drops the zero-width lead and counts the rest.
+const lonesVS16 = (s) =>
+  [...graphemes.segment(s)].some((g) => cpWidth(g.segment.codePointAt(0)) === 0 && g.segment.includes("️"));
+
+test("random mixes of joining codepoints: screen columns equal width()", () => {
+  // Hangul L/V/T/LV/LVT, Devanagari consonants and virama, Thai, Arabic Prepend, ZWJ, ZWNJ,
+  // VS15/16, skin tones, keycap, regional indicators, pictographs, CJK, soft hyphen, tag, ASCII
+  const POOL = [
+    0x1100, 0x1101, 0x1161, 0x1162, 0x11a8, 0x11a9, 0xac00, 0xac01, 0x0915, 0x0937, 0x094d, 0x093f,
+    0x0e01, 0x0e33, 0x0e49, 0x0600, 0x0663, 0x200d, 0x200c, 0xfe0e, 0xfe0f, 0x1f3fd, 0x20e3, 0x0301,
+    0x1f1e9, 0x1f1ea, 0x1f1fa, 0x1f600, 0x1f468, 0x2764, 0x263a, 0x6f22, 0x00ad, 0x61, 0x23, 0xe0067,
+  ];
+  for (let seed = 1; seed <= 3000; seed++) {
+    const r = rng(seed);
+    const n = 1 + Math.floor(r() * 8);
+    let s = "";
+    for (let i = 0; i < n; i++) s += String.fromCodePoint(POOL[Math.floor(r() * POOL.length)]);
+    if (lonesVS16(s)) continue; // the known divergence below
+    const t = term(40, 1);
+    t.write(s);
+    assert.equal(t.x, width(s), `seed ${seed}: ${JSON.stringify(s)}`);
   }
 });
 

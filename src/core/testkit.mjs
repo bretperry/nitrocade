@@ -81,7 +81,7 @@ export function dump(s) {
     links: [...s.links],
     damage: Array.from(s.damage),
     modeSeq: s.modeSeq,
-    join: [s.lastX, s.lastY, s.lastCp, s.lastBase, s.lastPlain, s.joinOk],
+    join: [s.lastX, s.lastY, s.lastCp, s.lastBase, s.lastCluster, s.lastPlain, s.joinOk],
     linkRequests: s.linkRequests,
     parser: [s.parser.state, s.parser.oscLength],
     out: s.out,

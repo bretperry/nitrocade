@@ -32,13 +32,16 @@ export const ATTR = {
   CLUSTER: 0x2000,
 };
 const PEN_MASK = 0x7ff; // style bits a pen may carry
-// Drops C0, DEL, C1, and bidi embeddings, overrides (U+202A-E), and isolates (U+2066-9) from a
-// title, so it can't carry controls or reorder the text around it.
+// Drops C0, DEL, C1, and bidi controls from a title (marks U+200E/F and U+061C, embeddings and
+// overrides U+202A-E, isolates U+2066-9), so it can't carry controls or reorder text around it.
 function cleanTitle(s) {
   let out = "";
   for (const ch of s) {
     const c = ch.codePointAt(0);
-    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) continue;
+    if (
+      c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x200e || c === 0x200f || c === 0x61c ||
+      (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+    ) continue;
     out += ch;
   }
   return out;
@@ -220,6 +223,7 @@ export class Screen {
     this.lastY = 0;
     this.lastCp = 0; // last codepoint printed or joined
     this.lastBase = 0; // first codepoint of the last cell printed (what REP repeats)
+    this.lastCluster = ""; // that cell's cluster when codepoints joined it, else ""
     this.lastPlain = true; // plainCp(lastCp)
     this.joinOk = false; // the previous call printed a cell a codepoint may join
     this.modeSeq = (this.modeSeq ?? 0) + 1; // bumps when an input-relevant mode changes
@@ -381,6 +385,7 @@ export class Screen {
     this.lastX = lx;
     this.lastY = this.y;
     this.lastCp = this.lastBase = buf[end - 1];
+    this.lastCluster = "";
     this.lastPlain = true;
     this.joinOk = true;
   }
@@ -416,6 +421,7 @@ export class Screen {
     this.lastX = x;
     this.lastY = this.y;
     this.lastCp = this.lastBase = cp;
+    this.lastCluster = "";
     this.lastPlain = plainCp(cp);
     this.joinOk = true;
     this.advance(x + w);
@@ -443,6 +449,7 @@ export class Screen {
     this.lastPlain = plainCp(cp);
     if (old.length >= CLUSTER_MAX) return true; // over the cap: the joiner is dropped
     const s = old + String.fromCodePoint(cp);
+    this.lastCluster = s;
     this.damage[this.lastY] = 1;
     if (a & ATTR.WIDE || graphemeWidth(s) < 2) {
       (row.clusters ??= new Map()).set(x, s);
@@ -981,14 +988,16 @@ export class Screen {
     this.wrapPending = false;
   }
 
-  // REP: repeats the last printed character (its base, not a joined mark), at most a screenful.
+  // REP: repeats the last printed cell's whole cluster (base and joined marks), at most a screenful.
   repeat(n) {
     const cp = this.lastBase;
     if (cp < 0x20) return;
+    const cluster = this.lastCluster;
     n = Math.min(n, this.cols * this.rows);
     for (let i = 0; i < n; i++) {
       this.joinOk = false;
-      this.print(cp);
+      if (cluster === "") this.print(cp);
+      else for (const ch of cluster) this.print(ch.codePointAt(0));
     }
   }
 
@@ -1149,7 +1158,8 @@ export class Screen {
       case 47:
       case 1047:
       case 1049: return s(this.altActive);
-      case 1048: return s(this.buf.saved !== null); // set while a cursor is saved (as xterm)
+      // set while a cursor is saved (as xterm), the one 1049 saved on the main screen included
+      case 1048: return s(this.buf.saved !== null || (this.altActive && this.main.saved !== null));
       case 1000:
       case 1002:
       case 1003: return s(m.mouse === mode);
