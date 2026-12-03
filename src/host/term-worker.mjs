@@ -1,6 +1,7 @@
 // The term worker: hosts the term engine (screen + renderer) off the page's main thread. The host
 // transfers an OffscreenCanvas in `init`; everything else is the engine's messages (engine.mjs).
-// A module worker made from this file. Phase 8a bundles it into the entry as a blob.
+// Unbuilt, a module worker made from this file; built, scripts/build.mjs bundles it into dist/term-worker.js, a classic
+// script the entry fetches against its baked hash and runs as a blob worker (src/host/spawn.mjs spawnTermWorker).
 
 import { createEngine } from './engine.mjs';
 
