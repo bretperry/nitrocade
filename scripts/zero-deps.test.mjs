@@ -25,6 +25,19 @@ test('each forbidden field fails when non-empty', () => {
   assert.equal(checkZeroDeps({ bundledDependencies: ['a'] }).length, 1);
 });
 
+test('npm spelling and override routes fail when non-empty', () => {
+  assert.equal(checkZeroDeps({ bundleDependencies: ['a'] }).length, 1);
+  assert.equal(checkZeroDeps({ bundleDependencies: true }).length, 1);
+  assert.equal(checkZeroDeps({ dependenciesMeta: { a: { injected: true } } }).length, 1);
+  assert.equal(checkZeroDeps({ overrides: { a: '1' } }).length, 1);
+  assert.equal(checkZeroDeps({ pnpm: { overrides: { a: '1' } } }).length, 1);
+  assert.equal(checkZeroDeps({ pnpm: { patchedDependencies: { a: 'p.patch' } } }).length, 1);
+});
+
+test('empty new fields pass', () => {
+  assert.deepEqual(checkZeroDeps({ bundleDependencies: [], overrides: {}, pnpm: { overrides: {} } }), []);
+});
+
 test('empty forbidden fields and devDependencies pass', () => {
   assert.deepEqual(checkZeroDeps({ dependencies: {}, devDependencies: { '@playwright/test': '1' } }), []);
 });

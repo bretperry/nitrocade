@@ -49,6 +49,47 @@ test('forbidden names in comments and strings pass', () => {
   assert.deepEqual(checkSource(F, src), []);
 });
 
+test('require and createRequire fail', () => {
+  assert.equal(checkSource(F, 'const fs = require("node:fs");\n').length, 1);
+  assert.equal(checkSource(F, "import { createRequire } from './x.mjs';\nconst r = createRequire(import.meta.url);\n").length, 1);
+});
+
+test('globalThis routes to banned globals fail', () => {
+  const bad = [
+    'globalThis.setTimeout(f, 1);',
+    'globalThis["setTimeout"](f, 1);',
+    "globalThis['window'];",
+    'const d = globalThis.Date.now();',
+    'globalThis.Math.random();',
+    'globalThis.self;',
+    'globalThis.document;',
+    'globalThis.performance.now();',
+    'globalThis?.window;',
+  ];
+  for (const line of bad) {
+    assert.ok(checkSource(F, line + '\n').length >= 1, line);
+  }
+});
+
+test('globalThis of safe members and other objects pass', () => {
+  assert.deepEqual(checkSource(F, 'const x = globalThis.Array; const w = obj.window; const s = "globalThis.window";\n'), []);
+});
+
+test('banned code inside template expressions fails', () => {
+  assert.equal(checkSource(F, 'const s = `a ${window.x} b`;\n').length, 1);
+  assert.equal(checkSource(F, 'const s = `a ${`n ${Date.now()}`} b`;\n').length, 1);
+  assert.equal(checkSource(F, 'const s = `a ${ {k: 1}.k + setTimeout(f) } b`;\n').length, 1);
+  assert.deepEqual(checkSource(F, 'const s = `a ${obj.window} ${x} window`;\n'), []);
+});
+
+test('dynamic import must use a literal specifier', () => {
+  assert.equal(checkSource(F, 'await import(`../host/${x}`);\n').length >= 1, true);
+  assert.equal(checkSource(F, 'await import(name);\n').length, 1);
+  assert.equal(checkSource(F, "await import('./a' + x);\n").length, 1);
+  assert.deepEqual(checkSource(F, "await import('./a.mjs');\n"), []);
+  assert.deepEqual(checkSource(F, 'await import(`./a.mjs`);\n'), []);
+});
+
 test('checkTree passes when src/core is absent', () => {
   const root = mkdtempSync(join(tmpdir(), 'nitrocade-scratch-core-'));
   assert.deepEqual(checkTree(root), []);
