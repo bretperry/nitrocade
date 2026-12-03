@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>cdn fixture</title>
+<!-- The entry loaded from a version range (/cdn/nitrocade@1/…, served without a redirect, as some CDNs
+     do), for e2e/isolation.spec.mjs: a JS and a WASI program both start, and the server logs which
+     version each chunk, worker, and sandbox.html was asked for. window.done = both states. -->
+<div id="mount"></div>
+<script type="module">
+  await import('/cdn/nitrocade@1/src/host/game-term.mjs');
+  const els = ['/e2e/fixtures/js/keylog.mjs', '/e2e/fixtures/wasi/reactor.wasm'].map((src) => {
+    const el = document.createElement('game-term');
+    el.setAttribute('src', src);
+    el.setAttribute('autoplay', 'now');
+    el.setAttribute('cols', '40');
+    el.setAttribute('rows', '10');
+    document.querySelector('#mount').append(el);
+    return el;
+  });
+  const t0 = Date.now();
+  const poll = () => {
+    const s = els.map((el) => el.state);
+    if (s.every((x) => x === 'running' || x === 'error' || x === 'exited') || Date.now() - t0 > 25000) window.done = s;
+    else setTimeout(poll, 100);
+  };
+  poll();
+</script>

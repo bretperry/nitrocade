@@ -3,8 +3,8 @@
 //            after the handshake the host sends one init, and the jail makes the program worker.
 //   direct   (trusted only: a same-origin src the page owns) the worker is made here, in the top
 //            document, with the page's powers.
-// Phase 6 plugs in here: it replaces the sandbox bootstrap's source and checks the runner against
-// the hashes baked into the entry; spawnProgram's signature stays.
+// The jail itself (sandbox.html) is bootstrap() in sandbox.mjs; the runner it receives was checked
+// against the hashes baked into the entry when the host fetched it (element.mjs #load).
 // Page CSP: a blocked sandbox frame or program worker rejects with GT_CSP naming the directive
 // (securitypolicyviolation); a frame that never says ready rejects with GT_LOAD_FAILED.
 // Contract: docs/plans/game-term.md → Units → Handshake.
@@ -88,6 +88,7 @@ function spawnSandbox(o) {
   const win = doc.defaultView;
   const iframe = doc.createElement('iframe');
   iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.tabIndex = -1;
   iframe.title = 'game-term sandbox';

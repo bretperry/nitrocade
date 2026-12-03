@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>jail fixture</title>
+<!-- The jail on its own, for e2e/isolation.spec.mjs: spawnProgram in sandbox mode with a raw hostile
+     worker source in place of the runner, so the code runs BEFORE any runner lockdown. This is the
+     worst case for the sandbox CSP: whatever gets through here is a hole only the CSP could close.
+     ?cfg=<json> {id, evil, net}; the worker reports on its control port as {t: 'result', out}. -->
+<div id="mount"></div>
+<script type="module">
+  import { spawnProgram } from '../../../src/host/spawn.mjs';
+  import { sandboxUrl } from '../../../src/host/sandbox.mjs';
+  const cfg = JSON.parse(new URLSearchParams(location.search).get('cfg'));
+  const hostile = `'use strict';
+  const CFG = ${JSON.stringify(cfg)};
+  const at = (kind) => CFG.evil + '/hit/' + CFG.id + '/' + kind;
+  const settle = (f) => new Promise((res) => {
+    const t = setTimeout(() => res('timeout'), 2500);
+    try {
+      Promise.resolve(f()).then((v) => { clearTimeout(t); res('ok'); }, (e) => { clearTimeout(t); res('err:' + (e && e.name)); });
+    } catch (e) { clearTimeout(t); res('err:' + (e && e.name)); }
+  });
+  onmessage = async (e) => {
+    const init = e.data;
+    const out = { origin: self.origin };
+    const tries = {
+      fetch: () => fetch(at('fetch')),
+      fetchNoCors: () => fetch(at('fetch-no-cors'), { mode: 'no-cors' }),
+      xhr: () => new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', at('xhr')); x.onload = res; x.onerror = () => rej(new Error('xhr')); x.send(); }),
+      ws: () => new Promise((res, rej) => { const s = new WebSocket(at('ws').replace(/^http/, 'ws')); s.onopen = res; s.onerror = () => rej(new Error('ws')); }),
+      dynamicImport: () => import(at('import.mjs')),
+      importScripts: () => importScripts(at('importScripts.js')),
+      eval: () => (0, eval)('1'),
+      newFunction: () => new Function('return 1')(),
+      nestedFetch: () => new Promise((res) => {
+        const w = new Worker(URL.createObjectURL(new Blob(["fetch(" + JSON.stringify(at('nested-fetch')) + ").then(() => postMessage('ok'), () => postMessage('err'))"])));
+        w.onmessage = (m) => res(m.data);
+        w.onerror = () => res('worker-error');
+      }),
+      eventSource: () => new Promise((res, rej) => { const s = new EventSource(at('eventsource')); s.onopen = res; s.onerror = () => rej(new Error('es')); }),
+      wasm: () => WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])),
+    };
+    for (const [k, f] of Object.entries(tries)) out[k] = await settle(f);
+    init.control.postMessage({ t: 'result', out });
+  };`;
+  const control = new MessageChannel();
+  const output = new MessageChannel();
+  const a = new MessageChannel();
+  const b = new MessageChannel();
+  window.result = null;
+  control.port1.onmessage = (e) => { if (e.data?.t === 'result') window.result = e.data.out; };
+  const init = { control: control.port2, output: output.port2, inputs: [a.port2, b.port2], program: {} };
+  spawnProgram({
+    mode: 'sandbox', sandboxUrl: sandboxUrl(), workerSource: hostile, init, transfer: [control.port2, output.port2, a.port2, b.port2],
+    net: cfg.net, parent: document.querySelector('#mount'), onFail: (err) => (window.failed = err),
+  }).catch((err) => (window.failed = err));
+</script>
