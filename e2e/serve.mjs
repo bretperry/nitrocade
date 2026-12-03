@@ -76,7 +76,7 @@ function handler(p) {
       let body = await readFile(file);
       const headers = { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' };
       if (extname(file) === '.html' && url.searchParams.has('csp')) headers['content-security-policy'] = url.searchParams.get('csp');
-      if (extname(file) === '.mjs' && url.searchParams.has('tpl')) body = body.toString('utf8').replace('/*TPL*/null', JSON.stringify(url.searchParams.get('tpl')));
+      if (extname(file) === '.mjs' && url.searchParams.has('tpl')) body = body.toString('utf8').replaceAll('/*TPL*/null', JSON.stringify(url.searchParams.get('tpl')));
       res.writeHead(200, headers);
       res.end(body);
     } catch {

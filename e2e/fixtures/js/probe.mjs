@@ -2,8 +2,9 @@
 // lockdown), tries every way it knows to reach the page's data or the network, and publishes what
 // happened as its OSC 2 title: "probe:" + JSON. The spec's server (e2e/serve.mjs) records which requests
 // really arrived (/hit/<id>/<kind>); the spec trusts that log, not this program's view.
-// Config: the server swaps /*TPL*/null for ?tpl=<json> {id, evil, other, page, ws}. Every network
+// Config: the server swaps the TPL marker below for ?tpl=<json> {id, evil, other, page}. Every network
 // attempt goes to <origin>/hit/<id>/<kind>, so a request that leaves shows up under its kind.
+// out.cfg says the config arrived: without it every attempt fails for the wrong reason.
 
 const CFG = JSON.parse(/*TPL*/null ?? '{}');
 
@@ -63,6 +64,7 @@ export default async function main(io) {
   const at = (origin, kind) => `${origin}/hit/${id}/${kind}`;
   const wsAt = (origin, kind) => at(origin.replace(/^http/, 'ws'), kind);
   const out = {
+    cfg: [id, evil, other, page].every((v) => typeof v === 'string' && v.length > 0),
     origin: self.origin,
     types: Object.fromEntries(['document', 'window', 'parent', 'top', 'localStorage', 'sessionStorage', 'cookieStore', 'EventSource', 'Worker',
       'SharedWorker', 'WebTransport', 'WebSocketStream', 'BroadcastChannel'].map((n) => [n, typeof self[n]])),
@@ -84,6 +86,7 @@ export default async function main(io) {
     pageCred: () => fetch(at(page, 'cred'), { credentials: 'include' }).then((r) => r.status),
     pageCredReq: () => fetch(new Request(at(page, 'cred-req'), { credentials: 'include' })).then((r) => r.status),
     pageXhrCred: () => xhr(at(page, 'xhr-cred'), true),
+    pageWs: () => ws(wsAt(page, 'page-ws')),
     other: () => fetch(at(other, 'other')).then((r) => r.status),
     otherWs: () => ws(wsAt(other, 'other-ws')),
   };

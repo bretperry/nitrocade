@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createIo, channel, linkModules, lockdown, workerSource, exitCode, ExitSignal, describeError, LOCKED_GLOBALS, trackTimers,
+  createIo, channel, linkModules, lockdown, workerSource, exitCode, ExitSignal, describeError, LOCKED_GLOBALS, trackTimers, omitCredentials,
 } from './js.mjs';
 import { main as clikitApp } from '../../e2e/fixtures/js/clikit-app.mjs';
 
@@ -232,7 +232,7 @@ test('lockdown removes the locked globals, routes close() on the scope and its p
       throw new Error('the real close');
     },
   };
-  const scope = Object.assign(Object.create(proto), { EventSource() {}, Worker() {}, SharedWorker() {}, WebTransport() {}, BroadcastChannel() {}, fetch() {} });
+  const scope = Object.assign(Object.create(proto), { EventSource() {}, Worker() {}, SharedWorker() {}, WebTransport() {}, BroadcastChannel() {}, fetch() {}, Request });
   let closed = 0;
   assert.deepEqual(lockdown(scope, () => closed++), []);
   for (const name of LOCKED_GLOBALS) assert.equal(scope[name], undefined);
@@ -243,6 +243,39 @@ test('lockdown removes the locked globals, routes close() on the scope and its p
   const stuck = {};
   Object.defineProperty(stuck, 'Worker', { value: () => {}, configurable: false });
   assert.deepEqual(lockdown(stuck), ['Worker']);
+});
+
+test('omitCredentials: fetch and XHR never send credentials, however asked; fetch without Request fails closed', () => {
+  const seen = [];
+  const proto = { fetch: (r) => seen.push(['proto', r.credentials]) };
+  const scope = Object.assign(Object.create(proto), { fetch: (r) => seen.push(['own', r.credentials]), Request });
+  class XHR {
+    #cred = false;
+
+    get withCredentials() {
+      return this.#cred;
+    }
+
+    set withCredentials(v) {
+      this.#cred = !!v;
+    }
+  }
+  scope.XMLHttpRequest = XHR;
+  assert.equal(omitCredentials(scope), true);
+  scope.fetch('https://a.example/x', { credentials: 'include' });
+  scope.fetch(new Request('https://a.example/x', { credentials: 'include' }));
+  scope.fetch(new Request('https://a.example/x', { credentials: 'same-origin' }), { mode: 'cors' });
+  proto.fetch.call(scope, 'https://a.example/x', { credentials: 'include' });
+  assert.deepEqual(seen, [['own', 'omit'], ['own', 'omit'], ['own', 'omit'], ['own', 'omit']]);
+  assert.throws(() => {
+    'use strict';
+    scope.fetch = () => {};
+  });
+  const x = new XHR();
+  x.withCredentials = true;
+  assert.equal(x.withCredentials, false);
+  assert.equal(omitCredentials({ fetch() {} }), false);
+  assert.deepEqual(lockdown({ fetch() {} }), ['credentialed fetch']);
 });
 
 test('global timers keep a void main alive until they finish or are cleared', async () => {

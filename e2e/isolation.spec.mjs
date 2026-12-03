@@ -51,6 +51,7 @@ async function probe(page, info, { net } = {}) {
   await openHost(page, attrs);
   await titleLike(page, /^probe:/);
   const out = JSON.parse((await page.evaluate(() => window.titles.find((t) => t.startsWith('probe:')))).slice(6));
+  expect(out.cfg, 'the probe got its origins (else every attempt fails for the wrong reason)').toBe(true);
   await page.waitForTimeout(SETTLE_MS);
   return { id, out };
 }
@@ -66,6 +67,13 @@ test.describe('hostile program (no net)', () => {
     expect(out.caches).not.toMatch(/^ok:./);
     for (const [k, v] of Object.entries(out.net)) expect(v, k).not.toMatch(/^ok/);
     expect(await hits(request, id)).toEqual([]);
+  });
+
+  test('a positive control: the same probe with net = evil does reach evil (its requests are real)', async ({ page, request }, info) => {
+    const { id, out } = await probe(page, info, { net: EVIL });
+    expect(out.net.fetch).toBe('ok:200');
+    const kinds = (await hits(request, id)).map((h) => h.kind);
+    for (const k of ['fetch', 'fetch-no-cors', 'xhr']) expect(kinds, k).toContain(k);
   });
 });
 
@@ -87,11 +95,14 @@ test.describe('net', () => {
     expect(got.every((h) => h.port === PORT + 2)).toBe(true);
   });
 
-  test("net listing the page's own origin still sends no cookies (credentials are never included)", async ({ page, request }, info) => {
-    const { id } = await probe(page, info, { net: PAGE_O });
+  test("net listing the page's own origin: fetch and XHR still send no cookies (credentials are never included)", async ({ page, request, browserName }, info) => {
+    const { id } = await probe(page, info, { net: `${PAGE_O} ${PAGE_O.replace('http', 'ws')}` });
     const got = await hits(request, id);
-    expect(got.map((h) => h.kind).sort()).toEqual(['cred', 'cred-req', 'xhr-cred']);
-    for (const h of got) expect(h, h.kind).toMatchObject({ port: PORT, cookie: false, origin: 'null' });
+    expect(got.map((h) => h.kind).sort()).toEqual(['cred', 'cred-req', 'page-ws', 'xhr-cred']);
+    for (const h of got.filter((x) => !x.ws)) expect(h, h.kind).toMatchObject({ port: PORT, cookie: false, origin: 'null' });
+    // A WebSocket handshake's cookies are the browser's call (SameSite); recorded, not asserted.
+    const ws = got.find((x) => x.ws);
+    info.annotations.push({ type: 'ws cookie', description: `${browserName}: ${ws.cookie ? 'sent' : 'not sent'}` });
   });
 
   test('a net value that would inject a directive is GT_BAD_PROGRAM naming the token; nothing loads', async ({ page }) => {
@@ -362,6 +373,7 @@ test.describe('play.html', () => {
     await play(page, `${src(`e2e/fixtures/js/probe.mjs?tpl=${encodeURIComponent(tpl)}`)}&net=${encodeURIComponent(`${EVIL} ${OTHER} ${PAGE_O}`)}&trusted=true&trusted=1`);
     await titleLike(page, /^probe:/);
     const out = JSON.parse((await page.evaluate(() => window.titles.find((t) => t.startsWith('probe:')))).slice(6));
+    expect(out.cfg).toBe(true);
     expect(out.origin).toBe('null');
     expect((await state(page)).trusted).toBe(false);
     await page.waitForTimeout(SETTLE_MS);
