@@ -1,8 +1,11 @@
-// Differential test: scanImports against a real parser (acorn, a devDependency; the runtime stays
-// zero-dep) over a corpus of real modules plus generated adversarial snippets. The rule it checks is
-// fail closed: every import the parser sees is either found by the scanner at the same offset with
-// the same specifier, or the scanner refuses the module; and the scanner never reports an import
-// the parser doesn't see.
+// Differential test: the loader's import pipeline (classifyImports: raw-text gate, then tokenizer,
+// then resolveSpecifier) against a real parser (acorn, a devDependency; the runtime stays zero-dep),
+// over real modules, generated adversarial modules, and Unicode whitespace inserted at every token
+// boundary. The properties, for every source acorn accepts as a module:
+//   1. no import() whose argument isn't a plain relative string literal, and no static import of a
+//      full URL, gets through: the pipeline refuses the module (the property the 1468270 lexer broke);
+//   2. when the pipeline accepts, the imports it rewrites are exactly acorn's (same offset, same
+//      specifier): none invented, none missed.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,30 +13,35 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { parse } from 'acorn';
-import { scanImports } from './loader.mjs';
+import { parse, tokenizer } from 'acorn';
+import { classifyImports, resolveSpecifier } from './loader.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const OPTS = { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true };
+const relative = (s) => s.startsWith('./') || s.startsWith('../') || (s.startsWith('/') && !s.startsWith('//'));
+const fullUrl = (s) => s.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
 
-// Imports per acorn: {imports: [{start, specifier}], nonLiteral: n}, or null when it isn't a module.
+// Per acorn: {imports: [{start, specifier}], dangerous}, or null when it isn't a module.
 function truth(src) {
   let ast;
   try {
-    ast = parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
+    ast = parse(src, OPTS);
   } catch {
     return null;
   }
   const imports = [];
-  let nonLiteral = 0;
+  let dangerous = false;
   const walk = (node) => {
     if (!node || typeof node.type !== 'string') return;
     if ((node.type === 'ImportDeclaration' || node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration') && node.source) {
       imports.push({ start: node.source.start, specifier: node.source.value });
+      if (fullUrl(node.source.value)) dangerous = true;
     }
     if (node.type === 'ImportExpression') {
-      if (node.source.type === 'Literal' && typeof node.source.value === 'string' && !node.options) {
-        imports.push({ start: node.source.start, specifier: node.source.value });
-      } else nonLiteral++;
+      const s = node.source;
+      const plain = s.type === 'Literal' && typeof s.value === 'string' && !s.raw.includes('\\') && relative(s.value) && !node.options;
+      if (plain) imports.push({ start: s.start, specifier: s.value });
+      else dangerous = true;
     }
     for (const key of Object.keys(node)) {
       const v = node[key];
@@ -42,24 +50,47 @@ function truth(src) {
     }
   };
   walk(ast);
-  return { imports, nonLiteral };
+  return { imports, dangerous };
+}
+
+// The loader's decision for one module: its imports, or null when refused.
+function pipeline(src) {
+  try {
+    const imports = classifyImports(src);
+    for (const i of imports) resolveSpecifier(i.specifier, 'https://x.example/m.mjs');
+    return imports;
+  } catch (e) {
+    if (e.code === 'GT_BAD_PROGRAM') return null;
+    throw e;
+  }
 }
 
 function check(src, label) {
   const want = truth(src);
   if (!want) return false;
-  const got = scanImports(src);
-  const refused = got.nonLiteral.length > 0;
+  const got = pipeline(src);
+  if (want.dangerous) assert.equal(got, null, `${label}: an unsafe import got through\n${JSON.stringify(src)}`);
+  if (!got) return 'refused';
   const key = (i) => `${i.start}:${i.specifier}`;
-  const wantKeys = new Set(want.imports.map(key));
-  const gotKeys = new Set(got.imports.map(key));
-  for (const k of gotKeys) assert.ok(wantKeys.has(k), `${label}: scanner invented import ${k}\n${src}`);
-  if (!refused) {
-    for (const k of wantKeys) assert.ok(gotKeys.has(k), `${label}: scanner missed import ${k}\n${src}`);
-    assert.equal(want.nonLiteral, 0, `${label}: scanner missed a non-literal import()\n${src}`);
-  }
-  return refused ? 'refused' : 'clean';
+  assert.deepEqual(new Set(got.map(key)), new Set(want.imports.map(key)), `${label}: imports differ\n${JSON.stringify(src)}`);
+  return 'clean';
 }
+
+const SPACES = [' ', '﻿', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '　', '\t', '\v', '\f'];
+const SEEDS = [
+  'var a=1;import("https://e.com/x.mjs")',
+  ';import("https://e.com/x.mjs")',
+  'var of=4,x=2; of /x/ ; import("https://e.com/x.mjs")',
+  'x = y; import("./ok.mjs")',
+  'import x from "https://e.com/x.mjs"; x();',
+  'import y from "./y.mjs"; export * from "./z.mjs"; y();',
+  'const s = "import(\'./q\')"; import("./a.mjs");',
+  'f(import.meta.url); import(u);',
+  'if (1) /\'/.test(x); import("https://e.com/x.mjs")',
+  'var o = {} / 2; import("https://e.com/x.mjs")',
+  'const t = `${import("https://e.com/x.mjs")}`;',
+  'label: { import("./l.mjs"); }',
+];
 
 // Deterministic PRNG (mulberry32), so a failure reproduces.
 function rng(seed) {
@@ -123,6 +154,11 @@ const ANYWHERE = [
   'switch (a) { case /"/.source: break; }',
   'for (const q{n} of [/"/]) {}',
   'obj.import("./prop{n}.mjs");',
+  'x = of / 2 / 1;',
+  'x = a　/ 2 / b;',
+  'import("https://e{n}.com/x.mjs");',
+  'x = y ; import("//e{n}.com/x.mjs");',
+  'x = "plain \\u00e9 text";',
   'const kk{n} = { import(z) { return z; } };',
 ];
 // Statements valid only at module top level.
@@ -140,7 +176,7 @@ const TOP = [
 ];
 const SEPS = ['\n', '\r\n', '\u2028', ' ', '\n\n', ';\n'];
 
-test('the scanner agrees with acorn on real modules', () => {
+test('the pipeline agrees with acorn on real modules', () => {
   const files = [];
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -158,7 +194,7 @@ test('the scanner agrees with acorn on real modules', () => {
   assert.ok(parsed >= 20, `only ${parsed} corpus files parsed`);
 });
 
-test('the scanner agrees with acorn on 4000 generated adversarial modules', (t) => {
+test('the pipeline agrees with acorn on 4000 generated adversarial modules', (t) => {
   const rand = rng(20261203);
   const pick = (list) => list[Math.floor(rand() * list.length)];
   let parsed = 0;
@@ -180,7 +216,27 @@ test('the scanner agrees with acorn on 4000 generated adversarial modules', (t) 
     if (r) parsed++;
     if (r === 'clean') clean++;
   }
-  t.diagnostic(`${parsed} parsed, ${clean} with no refusal (every import matched exactly)`);
+  t.diagnostic(`${parsed} parsed, ${clean} accepted (every import matched exactly)`);
   assert.ok(parsed >= 1500, `only ${parsed} of 4000 generated modules parsed`);
-  assert.ok(clean >= 500, `only ${clean} modules checked without a refusal`);
+  assert.ok(clean >= 200, `only ${clean} modules accepted, so property 2 is barely checked`);
+});
+
+test('no Unicode whitespace at any token boundary lets an unsafe import through', (t) => {
+  let parsed = 0;
+  let dangerous = 0;
+  for (const seed of SEEDS) {
+    const cuts = [0, ...[...tokenizer(seed, OPTS)].map((tok) => tok.end)];
+    for (const at of cuts) {
+      for (const space of SPACES) {
+        // Inserted alone, and replacing an ASCII space right there, so tokens glue to it.
+        for (const src of [seed.slice(0, at) + space + seed.slice(at), seed.slice(0, at) + space + seed.slice(at).replace(/^ /, '')]) {
+          const r = check(src, `seed ${JSON.stringify(seed)} + U+${space.codePointAt(0).toString(16)} at ${at}`);
+          if (r) parsed++;
+          if (r && truth(src).dangerous) dangerous++;
+        }
+      }
+    }
+  }
+  t.diagnostic(`${parsed} variants parsed, ${dangerous} with an unsafe import, all refused`);
+  assert.ok(dangerous >= 1000, `only ${dangerous} unsafe variants checked`);
 });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { loadProgram, scanImports, resolveSpecifier, programType } from './loader.mjs';
+import { loadProgram, scanImports, resolveSpecifier, programType, gateImports, classifyImports } from './loader.mjs';
 
 const BASE = 'https://games.example/play/';
 
@@ -34,14 +34,16 @@ test('a bare specifier is GT_BAD_PROGRAM with the bundle fix', async () => {
 });
 
 test('an https: specifier is GT_BAD_PROGRAM, and so are //host and same-origin full URLs', async () => {
-  await badProgram(load('main.mjs', { '/play/main.mjs': 'import "https://cdn.example/x.mjs";' }), /full URL/);
-  await badProgram(load('main.mjs', { '/play/main.mjs': 'import "//cdn.example/x.mjs";' }), /full URL/);
-  await badProgram(load('main.mjs', { '/play/main.mjs': `import "${BASE}x.mjs";` }), /full URL/);
+  // The raw-text gate refuses these before the specifier rules see them.
+  await badProgram(load('main.mjs', { '/play/main.mjs': 'import "https://cdn.example/x.mjs";' }), /can't follow/);
+  await badProgram(load('main.mjs', { '/play/main.mjs': 'import x from "//cdn.example/x.mjs";' }), /can't follow/);
+  await badProgram(load('main.mjs', { '/play/main.mjs': `export * from "${BASE}x.mjs";` }), /can't follow/);
+  assert.throws(() => resolveSpecifier('https://cdn.example/x.mjs', `${BASE}main.mjs`), (e) => /full URL/.test(e.why));
 });
 
 test('a non-literal import() is GT_BAD_PROGRAM naming its line', async () => {
   const src = 'const name = "x";\nexport default async () => import("./" + name + ".mjs");';
-  await badProgram(load('main.mjs', { '/play/main.mjs': src }), /main\.mjs line 2 has an import\(\)/);
+  await badProgram(load('main.mjs', { '/play/main.mjs': src }), /main\.mjs line 2 has an import the loader can't follow/);
   await badProgram(load('main.mjs', { '/play/main.mjs': 'import(name)' }), /can't follow/);
   await badProgram(load('main.mjs', { '/play/main.mjs': 'import(`./${n}.mjs`)' }), /can't follow/);
 });
@@ -61,15 +63,38 @@ const BYPASSES = {
   'a second argument': 'import("./ok.mjs", { with: { type: "json" } });',
   'a method named import': 'class K { import(x) { return x; } }',
   'a property call named import': 'obj.import("./x.mjs");',
+  // Re-dynamite at 1468270: whitespace the tokenizer read as identifier characters, and `of`.
+  'U+2028 glued into an identifier': 'var a=1\u2028import("https://e.com/x.mjs")',
+  'U+3000 before import': ';\u3000import("https://e.com/x.mjs")',
+  '`of` as an identifier before a division': 'var of=4,x=2; of /x/import("https://e.com/x.mjs")',
+  'an escaped import keyword': '\\u0069mport("https://e.com/x.mjs")',
+  'an escaped letter inside import': 'imp\\u{6F}rt("https://e.com/x.mjs")',
+  'a comment between import and (': 'import/* x */ //y\n("https://e.com/x.mjs")',
+  'a static import of a full URL glued by U+00A0': 'x\u00a0import "https://e.com/x.mjs";',
 };
+for (const space of ['\u00a0', '\ufeff', '\u1680', '\u2000', '\u2005', '\u200a', '\u2029', '\u202f', '\u205f']) {
+  BYPASSES[`U+${space.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} between tokens`] = `var a=1${space}import("https://e.com/x.mjs")`;
+}
 for (const [name, src] of Object.entries(BYPASSES)) {
   test(`fail closed: ${name} is refused`, async () => {
-    // Seen either as an import (then refused as a full URL) or as one the scanner refuses; never missed.
-    const { imports, nonLiteral } = scanImports(src);
-    assert.ok(nonLiteral.length > 0 || imports.length > 0, 'the import( was missed');
+    // The raw-text gate decides, whatever the tokenizer made of it.
+    if (/e\.com|evil/.test(src)) assert.ok(gateImports(src).refused.length > 0, 'the gate let a full URL through');
+    assert.throws(() => classifyImports(src), (e) => e.code === 'GT_BAD_PROGRAM');
     await badProgram(load('main.mjs', { '/play/main.mjs': src }), /can't follow|full URL/);
   });
 }
+
+test('the gate allows a plain relative import() and ordinary escapes; the sample programs still load', async () => {
+  assert.deepEqual(gateImports('const m = await import("./x.mjs"); const n = import(\'/y.mjs\');').refused, []);
+  assert.deepEqual(gateImports('const s = "caf\\u00e9 \\u{1F600}"; import.meta.url;').refused, []);
+  const read = (p) => readFileSync(new URL(`../../e2e/fixtures/js/${p}`, import.meta.url), 'utf8');
+  const files = {};
+  for (const f of ['clikit-entry.mjs', 'clikit-app.mjs', 'cases.mjs', 'shared.mjs', 'lazy.mjs']) files[`/play/${f}`] = read(f);
+  for (const entry of ['clikit-entry.mjs', 'cases.mjs']) {
+    const p = await load(entry, files);
+    assert.ok(p.modules.length >= 2, entry);
+  }
+});
 
 test('the lexer stays linear on 20k unclosed import( and export{', () => {
   for (const unit of ['import(', 'export{', 'import{', 'export*']) {

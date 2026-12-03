@@ -52,17 +52,132 @@ const TPL_TAIL = 6; // }...`
 const REGEX = 7;
 const NUM = 8;
 
-// After these words a `/` starts a regex, not a division.
+// After these reserved words a `/` starts a regex, not a division (`of` is an ordinary identifier).
 const REGEX_AFTER = new Set([
-  'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do',
+  'return', 'typeof', 'instanceof', 'in', 'new', 'delete', 'void', 'throw', 'case', 'do',
   'else', 'yield', 'await',
 ]);
 
+// Every JS WhiteSpace and LineTerminator code point (ECMA-262 §12.2, §12.3; Zs as of Unicode 15).
+const isLineEnd = (c) => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+const isSpace = (c) =>
+  c === 9 || c === 11 || c === 12 || c === 32 || c === 0xa0 || c === 0xfeff || c === 0x1680 ||
+  (c >= 0x2000 && c <= 0x200a) || c === 0x202f || c === 0x205f || c === 0x3000 || isLineEnd(c);
 const isIdentStart = (c) =>
-  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 36 || c === 95 || c === 35 || c === 92 || c > 127;
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 36 || c === 95 || c === 35 || c === 92 || (c > 127 && !isSpace(c));
 const isIdentPart = (c) => isIdentStart(c) || (c >= 48 && c <= 57);
 const isDigit = (c) => c >= 48 && c <= 57;
-const isSpace = (c) => c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x2028 || c === 0x2029 || c === 0xfeff;
+const isAsciiIdent = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 36 || c === 95;
+
+/**
+ * The raw-text gate: the safety decision about dynamic imports, independent of the tokenizer.
+ * For every occurrence of `import` (in code, strings, comments, anywhere) not glued to an ASCII
+ * identifier character before it, it skips any whitespace, line terminators, and comments, and:
+ *   `(`  → a dynamic import: allowed only as import("<relative>") / import('<relative>') with a
+ *          plain literal (no escapes, no line break) starting ./ ../ or / (not //), then `)`
+ *   `.` ident `(` → refused (import.source(…), import.defer(…))
+ * It also refuses an import or `from` followed by a quoted full URL (`x:` or `//`), and a \u escape
+ * that spells a letter of `import` next to another one (an escaped `import` keyword).
+ * Returns {allowed: [offset of each allowed literal], refused: [offset]}. Linear time.
+ */
+export function gateImports(src) {
+  const n = src.length;
+  const allowed = [];
+  const refused = [];
+  // Monotonic caches: offsets only grow, so each search resumes where the last one ended.
+  const cache = { block: [-1, -1], line: [-1, -1] };
+  const find = (kind, from, search) => {
+    const c = cache[kind];
+    if (from >= c[0] && from <= c[1]) return c[1];
+    const at = search(from);
+    cache[kind] = [from, at];
+    return at;
+  };
+  const blockEnd = (from) => find('block', from, (p) => {
+    const e = src.indexOf('*/', p);
+    return e < 0 ? n : e + 2;
+  });
+  const lineEndAt = (from) => find('line', from, (p) => {
+    while (p < n && !isLineEnd(src.charCodeAt(p))) p++;
+    return p;
+  });
+  const gap = (j) => {
+    for (;;) {
+      const c = src.charCodeAt(j);
+      if (isSpace(c)) j++;
+      else if (c === 47 && src[j + 1] === '*') j = blockEnd(j + 2);
+      else if (c === 47 && src[j + 1] === '/') j = lineEndAt(j);
+      else if (src.startsWith('<!--', j) || src.startsWith('-->', j)) j = lineEndAt(j);
+      else return j;
+    }
+  };
+  const fullUrl = (s) => s.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  // A quoted literal at j: [content, end] when plain (no backslash, no line break), else null.
+  const plainLiteral = (j) => {
+    const q = src[j];
+    if (q !== '"' && q !== "'") return null;
+    let k = j + 1;
+    while (k < n && src[k] !== q) {
+      const c = src.charCodeAt(k);
+      if (c === 92 || isLineEnd(c)) return null;
+      k++;
+    }
+    return k < n ? [src.slice(j + 1, k), k + 1] : null;
+  };
+  const quotedUrlAfter = (j) => {
+    const q = src[j];
+    if (q !== '"' && q !== "'" && q !== '`') return false;
+    const end = src.indexOf(q, j + 1);
+    return fullUrl(src.slice(j + 1, end < 0 ? n : Math.min(end, j + 2049)).replace(/\\/g, ''));
+  };
+
+  for (let at = src.indexOf('import'); at >= 0; at = src.indexOf('import', at + 1)) {
+    if (at > 0 && isAsciiIdent(src.charCodeAt(at - 1))) continue;
+    const j = gap(at + 6);
+    if (src[j] === '(') {
+      const k = gap(j + 1);
+      const lit = plainLiteral(k);
+      const relative = lit && (lit[0].startsWith('./') || lit[0].startsWith('../') || (lit[0].startsWith('/') && !lit[0].startsWith('//')));
+      if (relative && src[gap(lit[1])] === ')') allowed.push(k);
+      else refused.push(at);
+    } else if (src[j] === '.') {
+      const k = gap(j + 1);
+      let e = k;
+      while (e < n && isIdentPart(src.charCodeAt(e))) e++;
+      if (e > k && src[gap(e)] === '(') refused.push(at);
+    } else if (quotedUrlAfter(j)) refused.push(at);
+  }
+  for (let at = src.indexOf('from'); at >= 0; at = src.indexOf('from', at + 1)) {
+    if (at > 0 && isAsciiIdent(src.charCodeAt(at - 1))) continue;
+    if (quotedUrlAfter(gap(at + 4))) refused.push(at);
+  }
+  // \uXXXX or \u{…} spelling a letter of `import`, next to another such letter (raw or escaped).
+  const LETTERS = 'import';
+  const escAt = (p) => {
+    if (src[p] !== '\\' || src[p + 1] !== 'u') return null;
+    let hex;
+    let end;
+    if (src[p + 2] === '{') {
+      end = src.indexOf('}', p + 3);
+      if (end < 0 || end - p > 12) return null;
+      hex = src.slice(p + 3, end);
+      end++;
+    } else {
+      hex = src.slice(p + 2, p + 6);
+      end = p + 6;
+    }
+    if (!/^[0-9a-fA-F]+$/.test(hex)) return null;
+    return [String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)), end];
+  };
+  for (let p = src.indexOf('\\u'); p >= 0; p = src.indexOf('\\u', p + 1)) {
+    const e = escAt(p);
+    if (!e || !LETTERS.includes(e[0])) continue;
+    const before = src[p - 1];
+    const after = escAt(e[1]);
+    if ((before && LETTERS.includes(before)) || LETTERS.includes(src[e[1]] ?? '!') || (after && LETTERS.includes(after[0]))) refused.push(p);
+  }
+  return { allowed, refused };
+}
 
 /** Splits JS source into tokens: parallel arrays of type, start, end. Never throws. */
 function tokenize(src) {
@@ -338,6 +453,26 @@ export function scanImports(src) {
 const lineOf = (src, at) => src.slice(0, at).split('\n').length;
 
 /**
+ * A module's imports to rewrite, or a GT_BAD_PROGRAM. The raw-text gate decides what is safe; the
+ * tokenizer only locates static imports for rewriting. Refused: anything the gate refuses, anything
+ * the tokenizer can't classify, and any disagreement between them about dynamic imports.
+ */
+export function classifyImports(text, name = 'the program') {
+  const refuse = (at) => gtError('GT_BAD_PROGRAM', `Couldn't load ${name}`,
+    `${name} line ${lineOf(text, at)} has an import the loader can't follow; only import("./file.mjs") with one plain string loads.`,
+    BUNDLE_FIX);
+  const gate = gateImports(text);
+  if (gate.refused.length) throw refuse(Math.min(...gate.refused));
+  const { imports, nonLiteral } = scanImports(text);
+  if (nonLiteral.length) throw refuse(nonLiteral[0]);
+  const dynamic = imports.filter((i) => i.dynamic).map((i) => i.start);
+  const allowed = new Set(gate.allowed);
+  const mismatch = dynamic.find((s) => !allowed.has(s)) ?? gate.allowed.find((s) => !dynamic.includes(s));
+  if (mismatch !== undefined) throw refuse(mismatch);
+  return imports;
+}
+
+/**
  * Resolves one specifier against its module's URL. Throws GT_BAD_PROGRAM for a bare specifier, a full
  * URL, or a path that resolves off the module's origin (`/\evil`).
  */
@@ -526,13 +661,8 @@ export async function loadProgram(src, opts = {}) {
   const limit = (why) => gtError('GT_BAD_PROGRAM', `Couldn't load ${entryName}`, why, BUNDLE_FIX);
   const parse = ({ bytes, base }, url, depth) => {
     const text = decoder.decode(bytes);
-    const { imports, nonLiteral } = scanImports(text);
     const name = fileName(url);
-    if (nonLiteral.length && !allowNonLiteral) {
-      throw gtError('GT_BAD_PROGRAM', `Couldn't load ${name}`,
-        `${name} line ${lineOf(text, nonLiteral[0])} has an import() the loader can't follow; only import("./file.mjs") with one plain string loads.`,
-        BUNDLE_FIX);
-    }
+    const imports = allowNonLiteral ? scanImports(text).imports : classifyImports(text, name);
     const deps = imports.map((imp) => ({ start: imp.start, end: imp.end, url: resolveSpecifier(imp.specifier, base, name) }));
     // Caps are checked before any of this module's imports is requested.
     const fresh = new Set(deps.map((d) => d.url).filter((u) => !nodes.has(u)));
