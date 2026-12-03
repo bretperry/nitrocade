@@ -51,7 +51,7 @@ function crt() {
 
 export const SCENES = {
   seams: { cols: 32, rows: 12, bytes: seams() },
-  crt: { cols: 50, rows: 10, theme: 'crt', bytes: crt() },
+  crt: { cols: 52, rows: 10, theme: 'crt', bytes: crt() },
   perf: { cols: 200, rows: 60, bytes: `${ESC}[?25l` },
 };
 
