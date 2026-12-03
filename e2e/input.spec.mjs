@@ -7,12 +7,12 @@ import { ESC_HOLD_MS, HOST_TASK_MAX_MS } from '../src/knobs.mjs';
 
 const PAGE = '/e2e/fixtures/host/index.html';
 
-async function open(page, attrs, { init } = {}) {
+async function open(page, attrs, { init, wait = true } = {}) {
   if (init) await page.addInitScript(init);
   const q = encodeURIComponent(JSON.stringify({ src: '../js/keylog.mjs', autoplay: 'now', cols: '80', rows: '24', ...attrs }));
   await page.goto(`${PAGE}?attrs=${q}`);
   await page.waitForFunction(() => window.ready);
-  await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
+  if (wait) await page.waitForFunction(() => document.querySelector('game-term').state === 'running', null, { timeout: 15000 });
 }
 const log = (page) => page.evaluate(() => window.titles.at(-1) ?? '');
 const waitLog = (page, text) => page.waitForFunction((t) => (window.titles.at(-1) ?? '').includes(t), text, { timeout: 8000 });
@@ -159,7 +159,10 @@ test('Ctrl-V reaches the program as a key; the paste chord arrives as text', asy
     window.__chordPrevented = !cap.dispatchEvent(down);
     const dt = new DataTransfer();
     dt.setData('text/plain', 'hi\x1b there');
-    cap.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    // a plain Event with clipboardData defined: the ClipboardEvent constructor ignores it in some engines
+    const paste = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+    Object.defineProperty(paste, 'clipboardData', { value: dt });
+    cap.dispatchEvent(paste);
   }, mac);
   await waitLog(page, '\\x1b[200~hi there\\x1b[201~');
   expect(await page.evaluate(() => window.__chordPrevented)).toBe(false);
@@ -292,8 +295,10 @@ test.describe('phone: Expand', () => {
       delete Element.prototype.webkitRequestFullscreen;
       Object.defineProperty(document, 'fullscreenEnabled', { value: false, configurable: true });
     });
-    await open(page, { autoplay: 'click' });
-    await page.evaluate(() => document.querySelector('game-term').start());
+    await open(page, { autoplay: 'click' }, { wait: false });
+    await page.evaluate(() => {
+      document.querySelector('game-term').start();
+    });
     await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden]) button')?.textContent.includes('Expand'));
     await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.panel:not([hidden]) button').click());
     await expect.poll(() => page.evaluate(() => document.querySelector('game-term').hasAttribute('data-expanded'))).toBe(true);
@@ -305,6 +310,11 @@ test.describe('phone: Expand', () => {
     expect(r.h).toBeGreaterThanOrEqual(r.vh - 1);
     expect(await inShadow(page, (el) => el.shadowRoot.querySelector('.hint').textContent)).toBe('Turn sideways for a bigger screen');
     await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.toolbar button:not([hidden])[title="Close"]').click());
+    await expect.poll(() => page.evaluate(() => document.querySelector('game-term').hasAttribute('data-expanded'))).toBe(false);
+    // and Esc closes it too: expand again from the toolbar, then press Escape in the game
+    await page.evaluate(() => document.querySelector('game-term').shadowRoot.querySelector('.toolbar button[title="Fullscreen"]').click());
+    await expect.poll(() => page.evaluate(() => document.querySelector('game-term').hasAttribute('data-expanded'))).toBe(true);
+    await page.keyboard.press('Escape');
     await expect.poll(() => page.evaluate(() => document.querySelector('game-term').hasAttribute('data-expanded'))).toBe(false);
   });
 });

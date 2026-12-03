@@ -1011,11 +1011,12 @@ export class GameTerm extends HTMLElement {
     this.#els.closeBtn.hidden = !on;
     this.#els.fsBtn.hidden = on;
     this.#input?.releaseAll();
-    if (on && matchMedia('(orientation: portrait)').matches) this.#showHint('Turn sideways for a bigger screen', 6000, 'wrap');
-    else if (!on) this.#els.hint.hidden = true;
     this.#layout();
     this.#render();
     this.#els.cap.focus({ preventScroll: true });
+    // after the focus: its first-focus hint must not replace this one
+    if (on && matchMedia('(orientation: portrait)').matches) this.#showHint('Turn sideways for a bigger screen', 6000, 'wrap');
+    else if (!on) this.#els.hint.hidden = true;
   }
 
   // ---- screen reader mode ----------------------------------------------------------------
