@@ -1,34 +1,46 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <title>nitrocade sandbox</title>
-<!-- The jail: a page with no content that only creates the program worker. Loaded in an iframe with
-     sandbox="allow-scripts", so its origin is opaque. It runs nothing unless it really is sandboxed
-     (self.origin === "null") and takes exactly one init, only from window.parent. Phase 5 wrote this
-     bootstrap; Phase 6 owns its hardening (runner hash checks, abuse tests, the served copy). -->
+<!-- The jail: a page with no content that only creates the program worker. Loaded in a hidden iframe
+     with sandbox="allow-scripts", so its origin is opaque. It runs nothing unless it really is sandboxed
+     and framed, and takes exactly one init, only from window.parent (docs/plans/game-term.md → Units).
+     Generated from bootstrap() in src/host/sandbox.mjs by scripts/integrity.mjs: do not edit here. -->
 <script>
-(() => {
-  if (self.origin !== 'null') return;
+(function bootstrap(win) {
+  'use strict';
+  if (win.origin !== 'null' || !win.parent || win.parent === win) return;
+  const parent = win.parent;
+  const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+  const ORIGIN = new RegExp(`^(?:https?|wss?)://(?:${LABEL}(?:\\.${LABEL})*|\\[[0-9a-f:.]+\\])(?::[1-9][0-9]{0,4})?$`);
+  const NET_MAX = 64;
+  const fail = (message) => parent.postMessage({ t: 'worker-error', message: String(message).slice(0, 300) }, '*');
   let used = false;
-  addEventListener('message', (e) => {
+  const onMessage = (e) => {
     const m = e.data;
-    if (used || e.source !== parent || !m || m.t !== 'init') return;
+    if (used || e.source !== parent || !m || typeof m !== 'object' || m.t !== 'init') return;
     used = true;
+    win.removeEventListener('message', onMessage);
     try {
-      // The CSP goes in before any blob or worker exists, so blob workers inherit it.
-      const meta = document.createElement('meta');
+      const { net, workerSource, init } = m;
+      if (!Array.isArray(net) || net.length > NET_MAX || !net.every((t) => typeof t === 'string' && ORIGIN.test(t))) throw new Error('the sandbox refused its net list');
+      if (typeof workerSource !== 'string') throw new Error('the sandbox got no worker source');
+      if (!init || typeof init !== 'object' || !init.control || !init.output || !Array.isArray(init.inputs) || !init.program) throw new Error('the sandbox got a malformed init');
+      // The CSP goes in before any blob or worker exists, so the worker (a blob) inherits it.
+      const meta = win.document.createElement('meta');
       meta.httpEquiv = 'Content-Security-Policy';
-      meta.content = "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src " + (m.net && m.net.length ? m.net.join(' ') : "'none'");
-      document.head.append(meta);
-      const worker = new Worker(URL.createObjectURL(new Blob([m.workerSource], { type: 'text/javascript' })));
-      worker.onerror = (ev) => parent.postMessage({ t: 'worker-error', message: String(ev.message || 'the program worker failed to start') }, '*');
-      const init = m.init;
+      meta.content = `default-src 'none'; script-src blob: 'wasm-unsafe-eval'; connect-src ${net.length ? net.join(' ') : "'none'"}`;
+      win.document.head.append(meta);
+      const worker = new win.Worker(win.URL.createObjectURL(new win.Blob([workerSource], { type: 'text/javascript' })));
+      worker.onerror = (ev) => fail((ev && ev.message) || 'the program worker failed to start');
       const transfer = [init.control, init.output, ...init.inputs];
       if (init.program.bytes) transfer.push(init.program.bytes.buffer);
       worker.postMessage(init, transfer);
     } catch (err) {
-      parent.postMessage({ t: 'worker-error', message: String(err && err.message || err) }, '*');
+      fail((err && err.message) || err);
     }
-  });
+  };
+  win.addEventListener('message', onMessage);
   parent.postMessage({ t: 'ready' }, '*');
-})();
+})(self);
 </script>

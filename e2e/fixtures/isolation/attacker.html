@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>attacker fixture</title>
+<!-- A hostile site, for e2e/isolation.spec.mjs: served from another origin, it loads the deployer's
+     sandbox.html and keeps posting it an init whose worker would fetch <evil>/hit/<id>/ran.
+     ?mode=frame            framed without sandbox (the deployer's real origin)
+          frame-same-origin  sandbox="allow-scripts allow-same-origin" (the real origin again)
+          open               window.open
+          open-sandboxed     window.open from a sandboxed frame (the popup inherits the sandbox: origin "null", not framed)
+          control            sandbox="allow-scripts", the way the host frames it: this one must run (proves the init works)
+     &target=<sandbox.html URL>&cfg=<json {id, evil}>
+     window.got lists every message any of those windows posted back. -->
+<script>
+  const q = new URLSearchParams(location.search);
+  const mode = q.get('mode');
+  const target = q.get('target');
+  const cfg = JSON.parse(q.get('cfg'));
+  window.got = [];
+  addEventListener('message', (e) => window.got.push(e.data));
+  const source = `fetch(${JSON.stringify(`${cfg.evil}/hit/${cfg.id}/ran`)});`;
+  const initFor = () => {
+    const ch = [new MessageChannel(), new MessageChannel(), new MessageChannel(), new MessageChannel()];
+    const init = { control: ch[0].port2, output: ch[1].port2, inputs: [ch[2].port2, ch[3].port2], program: {} };
+    return [{ t: 'init', net: [cfg.evil], workerSource: source, init }, [ch[0].port2, ch[1].port2, ch[2].port2, ch[3].port2]];
+  };
+  const spam = (win) => {
+    let n = 0;
+    const t = setInterval(() => {
+      if (++n > 30) return clearInterval(t);
+      try {
+        const [m, transfer] = initFor();
+        win.postMessage(m, '*', transfer);
+      } catch {}
+    }, 100);
+  };
+  if (mode === 'open') {
+    const w = window.open(target, '_blank');
+    window.opened = !!w;
+    if (w) spam(w);
+  } else if (mode === 'open-sandboxed') {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts allow-popups');
+    f.srcdoc = `<script>
+      const w = window.open(${JSON.stringify(target)}, '_blank');
+      parent.postMessage({ opened: !!w }, '*');
+      const source = ${JSON.stringify(source)};
+      let n = 0;
+      const t = setInterval(() => {
+        if (++n > 30) return clearInterval(t);
+        const ch = [new MessageChannel(), new MessageChannel(), new MessageChannel(), new MessageChannel()];
+        try { w.postMessage({ t: 'init', net: [${JSON.stringify(cfg.evil)}], workerSource: source, init: { control: ch[0].port2, output: ch[1].port2, inputs: [ch[2].port2, ch[3].port2], program: {} } }, '*', [ch[0].port2, ch[1].port2, ch[2].port2, ch[3].port2]); } catch {}
+      }, 100);
+      addEventListener('message', (e) => parent.postMessage({ relayed: e.data }, '*'));
+    <\/script>`;
+    document.documentElement.append(f);
+  } else {
+    const f = document.createElement('iframe');
+    if (mode === 'frame-same-origin') f.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    if (mode === 'control') f.setAttribute('sandbox', 'allow-scripts');
+    f.onload = () => spam(f.contentWindow);
+    f.src = target;
+    document.documentElement.append(f);
+  }
+</script>

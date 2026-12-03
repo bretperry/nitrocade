@@ -11,16 +11,21 @@ import { createLifecycle } from './lifecycle.mjs';
 import { fileName, gtError, loadProgram } from './loader.mjs';
 import { workerSource } from '../runner/js.mjs';
 import { spawnProgram } from './spawn.mjs';
+import { chunkIntegrity, runnerUrl, sandboxUrl, termWorkerUrl } from './sandbox.mjs';
 import { CSS } from './styles.mjs';
 import { parseArgs, parseNet, resolveSrc } from './url-policy.mjs';
 import { VERSION } from './version.mjs';
 
+/**
+ * play.html's hook, not public API: a {check(src, base) → href, allowUrl(url) → boolean} policy set once
+ * by script. With it the element runs only allowlisted sources (every import and final URL included),
+ * follows no redirect, and always sandboxes (trusted is ignored).
+ */
+export const SRC_POLICY = Symbol('nitrocade.srcPolicy');
+
 const ATTRS = ['src', 'type', 'args', 'cols', 'rows', 'fit', 'font-size', 'font-family', 'theme', 'autoplay', 'title', 'gamepad', 'net'];
 const enc = new TextEncoder();
 const isMac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '');
-const runnerUrl = (kind) => new URL(kind === 'wasm' ? '../runner/wasi.mjs' : '../runner/js.mjs', import.meta.url).href;
-const termWorkerUrl = () => new URL('./term-worker.mjs', import.meta.url);
-const sandboxUrl = () => new URL('./sandbox.html', import.meta.url).href;
 /** A positive integer attribute, clamped to the screen's limits (a huge value can't size the element past them). */
 const intAttr = (v, max) => {
   const n = Number.parseInt(v ?? '', 10);
@@ -112,6 +117,13 @@ export class GameTerm extends HTMLElement {
 
   set trusted(v) {
     this.#trusted = v === true;
+  }
+
+  #policy = null;
+
+  /** Set once; a second policy is ignored. */
+  set [SRC_POLICY](p) {
+    if (!this.#policy && p && typeof p.check === 'function' && typeof p.allowUrl === 'function') this.#policy = { check: p.check, allowUrl: p.allowUrl };
   }
 
   get state() {
@@ -469,14 +481,15 @@ export class GameTerm extends HTMLElement {
     const ac = new AbortController();
     this.#abort = ac;
     const stale = () => ac.signal.aborted || this.#lc.state.runId !== runId || this.#lc.state.state !== 'loading';
-    const trusted = this.#trusted; // taken once: flipping it during the load can't change how this run starts
+    const policy = this.#policy;
+    const trusted = this.#trusted && !policy; // taken once: flipping it during the load can't change how this run starts
     clearTimeout(this.#stillTimer);
     this.#loadingSince = performance.now();
     this.#stillTimer = setTimeout(() => this.#render(), STILL_LOADING_MS);
     try {
       if (!this.#src()) throw gtError('GT_LOAD_FAILED', 'No game set', 'there is no src attribute.', 'add src="game.mjs" to <game-term>.');
-      const url = resolveSrc(this.#src(), document.baseURI, { trusted, pageOrigin: location.origin });
-      const net = parseNet(this.getAttribute('net'));
+      const url = policy ? policy.check(this.#src(), document.baseURI) : resolveSrc(this.#src(), document.baseURI, { trusted, pageOrigin: location.origin });
+      const net = policy ? [] : parseNet(this.getAttribute('net'));
       const args = parseArgs(this.getAttribute('args'));
       const type = this.getAttribute('type');
       if (type !== null && type !== 'module' && type !== 'wasm') {
@@ -484,14 +497,16 @@ export class GameTerm extends HTMLElement {
       }
       const engineUp = this.#ensureEngine();
       const program = await loadProgram(url, {
-        type, signal: ac.signal, redirect: trusted ? 'error' : 'follow',
+        // trusted: a redirect could hand the page's powers to another origin; play.html: to a URL off its list.
+        type, signal: ac.signal, redirect: trusted || policy ? 'manual' : 'follow', allowUrl: policy?.allowUrl ?? null,
         onProgress: (p) => {
           this.#progress = p;
           this.#render();
         },
       });
-      // Phase 8a ships the runner inside the entry; until then its module graph loads from beside the host.
-      const runner = await loadProgram(runnerUrl(program.type), { type: 'module', allowNonLiteral: true, signal: ac.signal });
+      // The runner's chunks load from the exact version beside the entry, each checked against the hash
+      // baked into the entry (integrity.mjs). Phase 8a bundles; the check stays.
+      const runner = await loadProgram(runnerUrl(program.type), { type: 'module', allowNonLiteral: true, signal: ac.signal, integrity: (u) => chunkIntegrity(u) });
       const size = await engineUp;
       if (stale()) return;
       this.#pending = { program, runner, net, args, size, url, trusted };

@@ -9,6 +9,7 @@
 // other). The lexer skips strings, template literals, regex literals, and comments.
 
 import { LOAD_MAX_BYTES, LOAD_MAX_DEPTH, LOAD_MAX_MODULES, LOAD_MAX_PARALLEL } from '../knobs.mjs';
+import { cleanTitle } from '../core/screen.mjs';
 
 const decoder = new TextDecoder();
 const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
@@ -19,14 +20,25 @@ export function gtError(code, message, why, fix) {
   return Object.assign(new Error(message), { name: 'GtError', code, why, fix });
 }
 
-/** Last path segment of a URL, for messages ("snake.mjs"). */
+/**
+ * Last path segment of a URL, for messages ("snake.mjs"), with controls and bidi marks dropped
+ * (cleanTitle's set), so a crafted src can't reorder the text it is shown in.
+ */
 export function fileName(url) {
+  let name;
   try {
     const path = new URL(url).pathname;
-    return decodeURIComponent(path.slice(path.lastIndexOf('/') + 1)) || new URL(url).host;
+    const seg = path.slice(path.lastIndexOf('/') + 1);
+    try {
+      name = decodeURIComponent(seg);
+    } catch {
+      name = seg;
+    }
+    name = cleanTitle(name) || new URL(url).host;
   } catch {
-    return String(url);
+    name = String(url);
   }
+  return cleanTitle(name);
 }
 
 /**
@@ -551,7 +563,10 @@ function tracker(onProgress) {
 /**
  * Loads a program. src must already be absolute and allowed (URL policy is the host's job).
  * Options: type ('module' | 'wasm' | null), fetch, signal, redirect (passed to fetch), onProgress({loaded, total}),
- * allowNonLiteral (the runner's own modules only: they import() the blob URLs they make).
+ * allowNonLiteral (the runner's own modules only: they import() the blob URLs they make),
+ * allowUrl(url) (play.html's allowlist: checked before each fetch and on each final URL; off it is GT_BLOCKED_SRC),
+ * integrity(url) (nitrocade's own chunks: each fetch carries that SRI hash; a URL with none is refused unfetched,
+ * a failed check or a redirect is GT_LOAD_FAILED). redirect "manual" turns any redirect into GT_BLOCKED_SRC.
  * Resolves {type: 'module', entry, modules: [{url, text, imports: [{start, end, url}]}]}, deps listed
  * before the modules that import them, or {type: 'wasm', url, bytes}.
  * Fetches send no credentials; a response whose final URL left the request's origin is GT_BLOCKED_SRC.
@@ -559,7 +574,7 @@ function tracker(onProgress) {
  * Rejects with a GtError (GT_LOAD_FAILED, GT_CORS, GT_BAD_PROGRAM, GT_BLOCKED_SRC), or with the signal's reason when aborted.
  */
 export async function loadProgram(src, opts = {}) {
-  const { type = null, signal, redirect = 'follow', onProgress, allowNonLiteral = false } = opts;
+  const { type = null, signal, redirect = 'follow', onProgress, allowNonLiteral = false, allowUrl = null, integrity = null } = opts;
   const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
   const entry = new URL(src).href;
   const entryName = fileName(entry);
@@ -596,18 +611,38 @@ export async function loadProgram(src, opts = {}) {
       release();
     }
   };
+  const offList = (name, where, url) => gtError('GT_BLOCKED_SRC', `Won't run ${name} from ${new URL(url).host}`,
+    `${name}${where} isn't on this page's allowlist.`, 'ask the site owner to add it to the allowlist.');
   const fetchOne = async (url, importer) => {
     const name = fileName(url);
     const where = importer ? ` (imported by ${importer})` : '';
     let res;
     if (signal?.aborted) throw signal.reason;
+    if (allowUrl && !allowUrl(url)) throw offList(name, where, url);
+    const init = { signal, redirect, credentials: 'omit' };
+    if (integrity) {
+      init.integrity = integrity(url);
+      if (!init.integrity) {
+        throw gtError('GT_LOAD_FAILED', `Couldn't load ${entryName}`, `${name}${where} isn't one of the files this version of nitrocade was built with.`,
+          'reload the page; if it keeps happening, pin an exact nitrocade version.');
+      }
+    }
     try {
-      res = await doFetch(url, { signal, redirect, credentials: 'omit' });
+      res = await doFetch(url, init);
     } catch (err) {
       if (signal?.aborted) throw signal.reason ?? err;
+      if (integrity) {
+        throw gtError('GT_LOAD_FAILED', `Couldn't load ${entryName}`,
+          `${name}${where} failed its integrity check (its bytes aren't the ones this version was built with), or couldn't be fetched.`,
+          'reload the page; if it keeps happening, pin an exact nitrocade version.');
+      }
       throw gtError('GT_CORS', `Couldn't load ${importer ? name : entryName}`,
         `the browser couldn't fetch ${name}${where}: you may be offline, or the server doesn't allow other sites (CORS).`,
         "check you're online; if the file is on another site, serve it with Access-Control-Allow-Origin or host it beside the page.");
+    }
+    if (res.type === 'opaqueredirect') {
+      throw gtError('GT_BLOCKED_SRC', `Couldn't load ${importer ? name : entryName}`, `${name}${where} redirected, and this page doesn't follow redirects for it.`,
+        'link to the file itself, with no redirect.');
     }
     if (!res.ok) {
       throw gtError('GT_LOAD_FAILED', `Couldn't load ${importer ? name : entryName}`,
@@ -626,6 +661,16 @@ export async function loadProgram(src, opts = {}) {
       throw gtError('GT_BLOCKED_SRC', `Couldn't load ${importer ? name : entryName}`,
         `${name} redirected to another site${final ? ` (${new URL(final).origin})` : ''}.`,
         'serve it from its own site, with no redirect to another one.');
+    }
+    if (allowUrl && !allowUrl(final)) {
+      res.body?.cancel?.().catch(() => {});
+      throw offList(name, where, final);
+    }
+    if (integrity && final !== url) {
+      // A chunk's hash is keyed by its URL, and its imports resolve against where it landed.
+      res.body?.cancel?.().catch(() => {});
+      throw gtError('GT_LOAD_FAILED', `Couldn't load ${entryName}`, `${name}${where} redirected; nitrocade's own files load from one exact place.`,
+        'reload the page; if it keeps happening, pin an exact nitrocade version.');
     }
     const len = Number(res.headers?.get?.('content-length'));
     if (Number.isFinite(len) && len > budget) {

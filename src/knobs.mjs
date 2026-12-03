@@ -161,3 +161,6 @@ export const TICK_DT_MAX_MS = 100;
 /** Smallest and largest cell font a `font-size` attribute may ask for, in CSS px. */
 export const FONT_PX_MIN = 4;
 export const FONT_PX_MAX = 96;
+
+/** Most origins a `net` attribute may list. The jail (src/host/sandbox.mjs bootstrap) holds the same number. */
+export const NET_MAX = 64;

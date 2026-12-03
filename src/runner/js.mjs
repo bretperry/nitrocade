@@ -21,7 +21,8 @@
 // (counted in a 'dropped' control message), so a flooding program never blocks the worker or the page.
 //
 // Reachable on purpose inside the worker: fetch, XMLHttpRequest, WebSocket, importScripts. The
-// sandbox's CSP (connect-src from `net`, script-src blob:) contains them (Phase 6).
+// sandbox's CSP (connect-src from `net`, script-src blob:) contains them; fetch and XHR never send
+// credentials (omitCredentials, Phase 6).
 
 import { OUT_MAX_PENDING_BYTES, STDIN_HELD_MAX, STDOUT_FLUSH_BYTES } from '../knobs.mjs';
 
@@ -44,23 +45,39 @@ export class ExitSignal extends Error {
  * Globals removed before a program runs: they open connections or contexts CSP doesn't fully cover
  * (Firefox's worker EventSource ignores connect-src; ruling 2026-12-03), or reach other contexts or
  * storage. From a probe of dedicated blob workers in Chromium 131, Firefox 132, WebKit 18.2.
+ * Firefox 132's worker FontFace loads ignore font-src too (Phase 6 dynamite); `fonts` (the worker's
+ * FontFaceSet) is the other way to one. CSP doesn't cover WebRTC at all. `caches` stalls a Firefox
+ * 132 worker in the opaque origin, so its network use can't be measured there. The table-driven
+ * probe of the worker's whole network surface, per engine: e2e/fixtures/js/net-surface.mjs.
  */
 export const LOCKED_GLOBALS = [
   'EventSource', 'Worker', 'SharedWorker', 'WebTransport', 'WebSocketStream', 'BroadcastChannel',
-  'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemSyncURL',
+  'FontFace', 'FontFaceSet', 'fonts', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'caches',
+  'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemSyncURL', 'webkitResolveLocalFileSystemURL',
 ];
 
 /**
- * Removes LOCKED_GLOBALS from scope, and replaces close() (on the scope and its prototypes) with
- * onClose, so self.close() ends the run the runner's way instead of silently killing the worker.
- * Returns the names still reachable ([] when locked).
+ * Removes LOCKED_GLOBALS from scope and from every object on its prototype chain (an accessor such as
+ * `fonts` lives on WorkerGlobalScope.prototype, where its getter could still be called), and replaces
+ * close() (on the scope and its prototypes) with onClose, so self.close() ends the run the runner's
+ * way instead of silently killing the worker. Returns the names still reachable ([] when locked).
  */
 export function lockdown(scope, onClose = () => {}) {
+  const stuck = new Set(); // a prototype kept it: a getter there could still be called
   for (const name of LOCKED_GLOBALS) {
-    try {
-      delete scope[name];
-    } catch {
-      // fall through to the shadowing property
+    for (let o = scope; o; o = Object.getPrototypeOf(o)) {
+      if (o === Object.prototype || !Object.prototype.hasOwnProperty.call(o, name)) continue;
+      try {
+        delete o[name];
+      } catch {
+        // fall through to the shadowing property
+      }
+      if (!Object.prototype.hasOwnProperty.call(o, name)) continue;
+      try {
+        Object.defineProperty(o, name, { value: undefined, writable: false, configurable: false });
+      } catch {
+        if (o !== scope) stuck.add(name);
+      }
     }
     if (scope[name] !== undefined) {
       try {
@@ -83,8 +100,57 @@ export function lockdown(scope, onClose = () => {}) {
     }
   }
   if (typeof scope.close === 'function' && scope.close !== close) closeOk = false;
-  const left = LOCKED_GLOBALS.filter((name) => scope[name] !== undefined);
-  return closeOk ? left : [...left, 'close'];
+  const left = LOCKED_GLOBALS.filter((name) => scope[name] !== undefined || stuck.has(name));
+  if (!closeOk) left.push('close');
+  if (!omitCredentials(scope)) left.push('credentialed fetch');
+  return left;
+}
+
+/**
+ * Makes fetch and XMLHttpRequest send no credentials, whatever the program asks for. The sandbox's
+ * opaque origin is not enough: Firefox 132 and WebKit 18.2 sent the page's own cookies on
+ * fetch(…, {credentials: "include"}) to an origin `net` listed (e2e/isolation.spec.mjs, Phase 6).
+ * WebSocket handshakes can't be changed here; `net` is the embedder's choice of where they may go.
+ * Returns false when it couldn't lock both.
+ */
+export function omitCredentials(scope) {
+  let ok = true;
+  const orig = scope.fetch;
+  const Req = scope.Request;
+  if (typeof orig === 'function' && typeof Req !== 'function') ok = false;
+  else if (typeof orig === 'function') {
+    const safe = function fetch(input, init) {
+      return apply(orig, scope, [new Req(input, { ...(init ?? {}), credentials: 'omit' })]);
+    };
+    for (let o = scope; o; o = Object.getPrototypeOf(o)) {
+      if (o === Object.prototype || !Object.prototype.hasOwnProperty.call(o, 'fetch')) continue;
+      try {
+        Object.defineProperty(o, 'fetch', { value: safe, writable: false, configurable: false });
+      } catch {
+        ok = false;
+      }
+    }
+    if (scope.fetch !== safe) ok = false;
+  }
+  const xhr = scope.XMLHttpRequest?.prototype;
+  if (xhr) {
+    for (let o = xhr; o; o = Object.getPrototypeOf(o)) {
+      if (o === Object.prototype || !Object.prototype.hasOwnProperty.call(o, 'withCredentials')) continue;
+      try {
+        Object.defineProperty(o, 'withCredentials', { get: () => false, set: () => {}, configurable: false });
+      } catch {
+        ok = false;
+      }
+    }
+    try {
+      const probe = new scope.XMLHttpRequest();
+      probe.withCredentials = true;
+      if (probe.withCredentials !== false) ok = false;
+    } catch {
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 /** Exit code as a shell sees it: an integer 0–255; not a number → 1. */

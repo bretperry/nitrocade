@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<!-- Which games this page runs: space-separated origins, each with an optional path prefix ending in "/"
+     (https://cdn.example/games/). Empty: this page's own origin. A malformed entry runs nothing. -->
+<meta name="nitrocade-allow" content="">
+<title>nitrocade</title>
+<style>
+  :root { color-scheme: light dark; --page: #f6f6f4; --ink: #1b1b1f; --muted: #6a6a72; }
+  @media (prefers-color-scheme: dark) { :root { --page: #121318; --ink: #ececf1; --muted: #9a9aa6; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  header { max-width: 1200px; margin: 0 auto; padding: 12px 16px 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  #gt-title { font-weight: 600; overflow-wrap: anywhere; }
+  #gt-from { color: var(--muted); font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  main { max-width: 1200px; margin: 0 auto; padding: 0 16px 24px; }
+  game-term { width: 100%; }
+</style>
+</head>
+<body>
+<header><span id="gt-title"></span><span id="gt-from"></span></header>
+<main id="mount"></main>
+<script type="module">
+  // play.html#src=<url>: plays one game from a link. It reads only `src` from its URL (never `net`, never
+  // `trusted`): the game always runs in the sandbox with no network. Only sources on the allowlist above
+  // run (docs/plans/game-term.md → Abuse, hostile link sharer). The game's own title (OSC 0/2) is shown
+  // here only after the file name, so a game can't pass itself off as this page.
+  import './src/host/game-term.mjs';
+  import { SRC_POLICY } from './src/host/element.mjs';
+  import { allowedBy, checkPlaySrc, parseAllow } from './src/host/url-policy.mjs';
+  import { fileName } from './src/host/loader.mjs';
+  import { cleanTitle } from './src/core/screen.mjs';
+
+  const TITLE_MAX = 80;
+  const policy = parseAllow(document.querySelector('meta[name="nitrocade-allow"]')?.content ?? '', location.href);
+  const label = (s) => (s.length > TITLE_MAX ? `${s.slice(0, TITLE_MAX - 1)}…` : s);
+
+  function mount() {
+    const src = new URLSearchParams(location.hash.slice(1)).get('src');
+    const box = document.querySelector('#mount');
+    box.replaceChildren();
+    const title = document.querySelector('#gt-title');
+    const from = document.querySelector('#gt-from');
+    let name = '';
+    from.textContent = '';
+    try {
+      const url = new URL(src ?? '', location.href);
+      name = fileName(url.href);
+      if (src && (url.protocol === 'http:' || url.protocol === 'https:')) from.textContent = `from ${url.host}`;
+    } catch {
+      name = '';
+    }
+    title.textContent = name;
+    document.title = name ? `${label(name)} · nitrocade` : 'nitrocade';
+    const el = document.createElement('game-term');
+    el[SRC_POLICY] = {
+      check: (s, base) => checkPlaySrc(s, base, policy),
+      allowUrl: (u) => allowedBy(policy, u),
+    };
+    if (src) el.setAttribute('src', src);
+    if (name) el.setAttribute('title', name);
+    el.addEventListener('gt-title', (e) => {
+      const t = cleanTitle(String(e.detail.title ?? '')).trim();
+      title.textContent = t ? `${name} · ${label(t)}` : name;
+    });
+    box.append(el);
+    // A src this page won't run shows its error card at once (the element's own check refuses it unfetched).
+    try {
+      if (src) checkPlaySrc(src, location.href, policy);
+    } catch {
+      el.start();
+    }
+  }
+  addEventListener('hashchange', mount);
+  mount();
+</script>
+</body>
+</html>
