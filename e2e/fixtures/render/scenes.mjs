@@ -49,8 +49,40 @@ function crt() {
   return `${ESC}[?25l${ESC}[2J` + lines.map((l, i) => at(i, 0) + l).join('');
 }
 
+// cells: what isn't a shape. SGR attributes, the five underline styles, 256-color and truecolor
+// text, wide CJK, emoji (color, gray, VS16), combining marks, and a visible steady block cursor
+// on row 8 (the spec changes its shape and focus with writes).
+function cells() {
+  const sgr = (p, t) => `${ESC}[${p}m${t}${reset} `;
+  let s = `${ESC}[2J`;
+  s += at(0, 0) + sgr('1', 'bold') + sgr('3', 'italic') + sgr('2', 'dim') + sgr('7', 'inverse') + sgr('5', 'blink');
+  s += at(1, 0) + sgr('8', 'hidden') + sgr('9', 'strike') + sgr('1;3;4', 'all3') + sgr('2;7', 'dimrev');
+  s += at(2, 0);
+  for (let k = 1; k <= 5; k++) s += sgr(`4:${k}`, `ul${k}`);
+  s += at(3, 0) + sgr('4:3;31', 'curlyred') + sgr('4;38;2;255;180;0', 'gold') + sgr('9;2', 'dimstrike');
+  s += at(4, 0);
+  for (let n = 0; n < 36; n++) s += `${ESC}[38;5;${16 + n * 6}m${String.fromCharCode(65 + (n % 26))}`;
+  s += reset + at(5, 0);
+  for (let n = 0; n < 36; n++) s += `${ESC}[48;5;${232 + (n % 24)};38;5;${n % 16}m${n % 10}`;
+  s += reset + at(6, 0);
+  for (let n = 0; n < 36; n++) s += `${ESC}[38;2;${255 - n * 7};${n * 7};200;48;2;20;${n * 3};40m${String.fromCharCode(97 + (n % 26))}`;
+  s += reset + at(7, 0) + '界世 ❤ ☃ é ñ äx Ω≈ç√';
+  s += at(8, 0) + 'cur> X <';
+  s += at(9, 0) + `${ESC}[1;38;2;255;100;100m界${reset} ${ESC}[7m世${reset} ${ESC}[4;33m中${reset}`;
+  return s + `${ESC}[?25h${ESC}[2 q` + at(8, 5);
+}
+
+// emoji: color, gray (⬛ ⚫ ⬜, Emoji_Presentation), VS16, skin tone, flag, and styled emoji. Kept
+// out of cells: Playwright's Firefox draws emoji in a worker late or not at all (tofu, then blank).
+function emoji() {
+  return `${ESC}[?25l${ESC}[2J` + at(0, 0) + '😀⬛⚫⬜❤️ ❤' + at(1, 0) + '👍🏽🇫🇷 ' +
+    `${ESC}[4m😀${reset} ${ESC}[7m⬛${reset} ${ESC}[31m⚫${reset}`;
+}
+
 export const SCENES = {
   seams: { cols: 32, rows: 12, bytes: seams() },
+  cells: { cols: 40, rows: 10, bytes: cells() },
+  emoji: { cols: 20, rows: 2, bytes: emoji() },
   crt: { cols: 52, rows: 10, theme: 'crt', bytes: crt() },
   perf: { cols: 200, rows: 60, bytes: `${ESC}[?25l` },
 };

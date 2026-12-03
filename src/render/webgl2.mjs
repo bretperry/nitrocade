@@ -10,8 +10,8 @@
 
 import { ATTR } from '../core/screen.mjs';
 import { CRT } from '../knobs.mjs';
-import { Atlas, cellMetrics, NO_GLYPH, SLOT_COLOR, STYLE_BOLD, STYLE_ITALIC } from './atlas.mjs';
-import { canvasSize, cellColors, cursorLook, CURSOR_NONE, hex, THEMES, themeColors } from './theme.mjs';
+import { Atlas, cellMetrics, fontSettled, NO_GLYPH, settleFont, STYLE_BOLD, STYLE_ITALIC } from './atlas.mjs';
+import { canvasSize, cellColors, cursorLook, hex, THEMES, themeColors } from './theme.mjs';
 
 const NO_GLYPH_BIT = 0x20000; // glyph word: slot | SLOT_COLOR | NO_GLYPH_BIT
 const STRIKE_BIT = 8; // fg word, top byte: underline style (bits 0-2) | strike (bit 3)
@@ -193,6 +193,9 @@ export class WebGL2Renderer {
    * @param {object} o see renderer.mjs createRenderer
    */
   static create(canvas, o) {
+    // Probe on a throwaway canvas first: once getContext('webgl2') succeeds on the real canvas it
+    // can never be 2D, so a shader that fails here must leave it free for the Canvas2D fallback.
+    if (!WebGL2Renderer.probe(o)) return null;
     let gl = null;
     try {
       gl = canvas.getContext('webgl2', {
@@ -203,6 +206,36 @@ export class WebGL2Renderer {
       gl = null;
     }
     return gl ? new WebGL2Renderer(canvas, gl, o) : null;
+  }
+
+  /**
+   * True when this platform gives WebGL2 and both programs compile and link, tried on a 1 × 1
+   * canvas that is released after. o.breakShadersForTest forces a failure (tests only).
+   */
+  static probe(o = {}) {
+    let c;
+    try {
+      c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+    } catch {
+      return false;
+    }
+    let gl = null;
+    try {
+      gl = c.getContext('webgl2');
+    } catch {
+      return false;
+    }
+    if (!gl) return false;
+    const broken = o.breakShadersForTest ? '\n#error forced by breakShadersForTest\n' : '';
+    try {
+      compile(gl, CELL_VS, CELL_FS + broken);
+      compile(gl, POST_VS, POST_FS + broken);
+      return !gl.isContextLost();
+    } catch {
+      return false;
+    } finally {
+      gl.getExtension('WEBGL_lose_context')?.loseContext(); // free the probe's context now
+    }
   }
 
   constructor(canvas, gl, o) {
@@ -239,6 +272,16 @@ export class WebGL2Renderer {
     this.o.focused = on;
   }
 
+  /** False while the font still measures as a fallback (see settleFont). */
+  get fontSettled() {
+    return fontSettled(this);
+  }
+
+  /** prefers-reduced-motion: true stops the CRT flicker; takes effect on the next draw. */
+  setReducedMotion(on) {
+    this.o.reducedMotion = on;
+  }
+
   /** Redraw every row on the next draw. */
   invalidate() {
     this.full = true;
@@ -254,11 +297,21 @@ export class WebGL2Renderer {
     Object.assign(this.o, { fontPx, fontFamily, dpr });
     if (metricsChanged) {
       this.m = cellMetrics(fontPx, fontFamily, dpr);
+      this.settle = 0;
       this.atlas = null;
     }
     this.cols = cols;
     this.rows = rows;
     const s = canvasSize(cols, rows, this.m.cellW, this.m.cellH, dpr);
+    // Past the GPU's limit the drawing buffer would be silently shrunk and every cell misplaced;
+    // clamp instead (cells past the edge are cut off).
+    const max = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) || s.width;
+    if (s.width > max || s.height > max) {
+      s.width = Math.min(s.width, max);
+      s.height = Math.min(s.height, max);
+      s.cssWidth = Math.round(s.width / dpr);
+      s.cssHeight = Math.round(s.height / dpr);
+    }
     this.size = { ...s, cellW: this.m.cellW, cellH: this.m.cellH };
     this.canvas.width = s.width;
     this.canvas.height = s.height;
@@ -280,7 +333,8 @@ export class WebGL2Renderer {
       this.postProg = compile(gl, POST_VS, POST_FS);
       this.postVao = gl.createVertexArray();
       gl.bindVertexArray(this.postVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      this.postBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.postBuf);
       gl.bufferData(gl.ARRAY_BUFFER, POST_TRIANGLE, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -387,6 +441,7 @@ export class WebGL2Renderer {
    */
   draw(screen, now = 0) {
     const gl = this.gl;
+    settleFont(this);
     if (gl.isContextLost()) {
       this.lost = true;
       return false;
@@ -396,7 +451,10 @@ export class WebGL2Renderer {
       this.restored++;
       this.ready = false;
     }
-    if (screen.cols !== this.cols || screen.rows !== this.rows) this.resize({ cols: screen.cols, rows: screen.rows });
+    if (screen.cols !== this.cols || screen.rows !== this.rows) {
+      this.resize({ cols: screen.cols, rows: screen.rows });
+      this.o.onSize?.(this.size);
+    }
     if (!this.ready) this.init();
 
     const rows = this.rows;
@@ -489,9 +547,21 @@ export class WebGL2Renderer {
     return true;
   }
 
+  /** Deletes every GL object; the canvas keeps a live context (no loseContext outside tests). */
   destroy() {
+    const gl = this.gl;
     this.canvas.removeEventListener?.('webglcontextlost', this.onLost);
     this.canvas.removeEventListener?.('webglcontextrestored', this.onRestored);
-    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    if (!gl.isContextLost()) {
+      for (const p of [this.cellProg, this.postProg]) if (p) gl.deleteProgram(p.prog);
+      for (const v of [this.vao, this.postVao]) if (v) gl.deleteVertexArray(v);
+      for (const b of [this.buf, this.postBuf]) if (b) gl.deleteBuffer(b);
+      for (const t of [this.tex, this.sceneTex]) if (t) gl.deleteTexture(t);
+      if (this.fbo) gl.deleteFramebuffer(this.fbo);
+    }
+    this.cellProg = this.postProg = this.vao = this.postVao = this.buf = this.postBuf = null;
+    this.tex = this.sceneTex = this.fbo = null;
+    this.atlas = null;
+    this.ready = false;
   }
 }

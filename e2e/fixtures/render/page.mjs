@@ -1,19 +1,29 @@
 // Render fixture, main thread: hands the canvas to a worker (OffscreenCanvas) or, with
 // ?mode=main, renders here. State for the specs lives on window.gt.
-// Query: scene (scenes.mjs), prefer (auto | webgl2 | canvas2d), mode (worker | main).
+// Query: scene (scenes.mjs), prefer (auto | webgl2 | canvas2d), mode (worker | main), and for
+// specific specs: dpr (renderer DPR, default the page's), cols, rows, fontPx, breakShaders=1, skew.
 
 const q = new URLSearchParams(location.search);
+const num = (k) => Number(q.get(k)) || 0;
 const o = {
   scene: q.get('scene') || 'seams',
   prefer: q.get('prefer') || 'auto',
   mode: q.get('mode') || 'worker',
-  dpr: devicePixelRatio,
+  dpr: num('dpr') || devicePixelRatio,
+  cols: num('cols'),
+  rows: num('rows'),
+  fontPx: num('fontPx'),
+  breakShaders: q.get('breakShaders') === '1',
 };
 const canvas = document.querySelector('canvas');
-const gt = (window.gt = { frames: 0, restored: 0, size: null, kind: null, info: null, perf: null, lost: false, worker: false, errors: [] });
+const gt = (window.gt = {
+  frames: 0, restored: 0, sizes: 0, size: null, kind: null, info: null, perf: null, lost: false, worker: false,
+  thrash: null, destroyed: null, errors: [],
+});
 
 function onMsg(m) {
   if (m.type === 'size') {
+    gt.sizes++;
     Object.assign(gt, { size: m.size, kind: m.kind, info: m.info });
     // ?skew=<css px> sizes the canvas off its whole-px size: the spec's control for the seam check.
     const skew = Number(q.get('skew') || 0);
@@ -24,6 +34,9 @@ function onMsg(m) {
     gt.restored = m.restored;
   } else if (m.type === 'lost') gt.lost = true;
   else if (m.type === 'perf') gt.perf = m;
+  else if (m.type === 'thrash') gt.thrash = m;
+  else if (m.type === 'settled') gt.settled = true;
+  else if (m.type === 'destroyed') gt.destroyed = m;
   else if (m.type === 'error') gt.errors.push(m.message);
 }
 

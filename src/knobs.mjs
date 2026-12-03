@@ -83,11 +83,17 @@ export const FONT_FAMILY = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Deja
 /** Cell height as a multiple of the font size (the mockups' line-height). */
 export const LINE_HEIGHT = 1.25;
 
-/** Glyph atlas side in device px; doubles (up to the GPU's limit) until it holds ATLAS_MIN_SLOTS. */
+/** Glyph atlas side in device px; doubles until it holds ATLAS_MIN_SLOTS, up to ATLAS_MAX_PX. */
 export const ATLAS_PX = 2048;
 
-/** Fewest cell-sized glyph slots an atlas holds. */
-export const ATLAS_MIN_SLOTS = 2048;
+/** Largest atlas side in device px (4096² is 64 MB as a canvas and again as a texture). */
+export const ATLAS_MAX_PX = 4096;
+
+/** Fewest cell-sized glyph slots the atlas doubles to reach; past the cap, overflow resets it. */
+export const ATLAS_MIN_SLOTS = 1024;
+
+/** Frames the renderer keeps re-measuring a font that measures proportional (a fallback not yet replaced). */
+export const FONT_SETTLE_FRAMES = 120;
 
 /** Cursor blink half-period, in ms. */
 export const CURSOR_BLINK_MS = 530;

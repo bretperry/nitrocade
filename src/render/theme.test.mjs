@@ -11,6 +11,9 @@ test('palette: theme 16, xterm cube, gray ramp', () => {
   const p = palette256(THEME_CRISP);
   assert.equal(p[1], hex(THEME_CRISP.ansi[1]));
   assert.equal(p[16], 0x000000);
+  assert.equal(p[88], 0x870000); // cube level 2 is 0x87
+  assert.equal(p[16 + 36 + 6 * 3 + 4], 0x5fafd7); // levels 1, 3, 4
+  assert.equal(p[102], 0x878787);
   assert.equal(p[196], 0xff0000);
   assert.equal(p[231], 0xffffff);
   assert.equal(p[232], 0x080808);

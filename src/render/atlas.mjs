@@ -1,11 +1,42 @@
 // Glyph atlas: each glyph is rasterized once, white on transparent, into a cell-sized slot of a
 // 2D canvas (OffscreenCanvas where there is one, so it works in the term worker). Wide glyphs take
 // two side-by-side slots. Shapes (blocks, box, braille) are filled from shapes.mjs rects, never
-// the font. ASCII and every shape are pre-warmed, so a game's first frames add no glyphs.
-// Used by: webgl2.mjs (uploads the dirty band to a texture), canvas2d.mjs (cellMetrics only).
+// the font. ASCII and the shapes are pre-warmed (into at most half the slots), so a game's first
+// frames add no glyphs. Size is capped (ATLAS_MAX_PX and the GPU's limit); when a frame needs more
+// glyphs than fit, the atlas resets once and the renderer rebuilds every cell.
+// Used by: webgl2.mjs (uploads the dirty band to a texture), canvas2d.mjs (cellMetrics,
+// isColorEmoji).
 
-import { ATLAS_MIN_SLOTS, ATLAS_PX, LINE_HEIGHT } from '../knobs.mjs';
+import { ATLAS_MAX_PX, ATLAS_MIN_SLOTS, ATLAS_PX, FONT_SETTLE_FRAMES, LINE_HEIGHT } from '../knobs.mjs';
+
+/** True once r's font measures monospace, or after FONT_SETTLE_FRAMES draws of trying. */
+export function fontSettled(r) {
+  return r.m.mono || (r.settle ?? 0) >= FONT_SETTLE_FRAMES;
+}
 import { isShape, shapeRects } from './shapes.mjs';
+
+/**
+ * Atlas side for a cell size: ATLAS_PX, doubled until it holds ATLAS_MIN_SLOTS, never past
+ * ATLAS_MAX_PX or the GPU's maxTexture.
+ */
+export function atlasSize(cellW, cellH, maxTexture = ATLAS_MAX_PX) {
+  const cap = Math.min(ATLAS_MAX_PX, maxTexture);
+  let size = Math.min(ATLAS_PX, cap);
+  while (Math.floor(size / cellW) * Math.floor(size / cellH) < ATLAS_MIN_SLOTS && size * 2 <= cap) size *= 2;
+  return size;
+}
+
+const EMOJI_PRESENTATION = /\p{Emoji_Presentation}/u;
+const EMOJI = /\p{Emoji}/u;
+
+/**
+ * True when text is drawn as an emoji in its own colors (fg ignored): it has a codepoint with
+ * Emoji_Presentation, or an emoji codepoint with VS16. Both renderers use this rule, so gray
+ * emoji (⬛ ⚫) and color ones are treated alike.
+ */
+export function isColorEmoji(text) {
+  return EMOJI_PRESENTATION.test(text) || (text.includes('️') && EMOJI.test(text));
+}
 
 export const STYLE_BOLD = 1;
 export const STYLE_ITALIC = 2;
@@ -46,7 +77,24 @@ export function cellMetrics(fontPxCss, family, dpr) {
   const lineW = Math.max(1, Math.round(fontPx / 14));
   const underlineY = Math.min(cellH - lineW, baseline + Math.max(1, Math.round(desc / 3)));
   const strikeY = Math.max(0, Math.round(baseline - fontPx * 0.3));
-  return { cellW, cellH, fontPx, advance, baseline, lineW, underlineY, strikeY, family };
+  // Firefox can answer a worker's first measurements with a proportional fallback before the
+  // system font list is ready; the renderers re-measure while this is false (FONT_SETTLE_FRAMES).
+  const mono = Math.abs(ctx.measureText('i').width - advance) < 0.25 + fontPx * 0.01;
+  return { cellW, cellH, fontPx, advance, baseline, lineW, underlineY, strikeY, family, mono };
+}
+
+/**
+ * Once per draw while r's font measures proportional: re-measures, and when the real font has
+ * arrived, re-sizes r (new metrics, new atlas) and calls r.o.onSize(r.size). Gives up after
+ * FONT_SETTLE_FRAMES draws (a proportional font-family stays as measured).
+ */
+export function settleFont(r) {
+  if (fontSettled(r)) return;
+  r.settle = (r.settle ?? 0) + 1;
+  if (!cellMetrics(r.o.fontPx, r.o.fontFamily, r.o.dpr).mono) return;
+  r.m = null;
+  r.resize({});
+  r.o.onSize?.(r.size);
 }
 
 export class Atlas {
@@ -54,11 +102,10 @@ export class Atlas {
    * @param {ReturnType<typeof cellMetrics>} metrics
    * @param {number} [maxSize] the GPU's MAX_TEXTURE_SIZE
    */
-  constructor(metrics, maxSize = ATLAS_PX) {
+  constructor(metrics, maxSize = ATLAS_MAX_PX) {
     this.m = metrics;
     const { cellW, cellH } = metrics;
-    let size = Math.min(ATLAS_PX, maxSize);
-    while (Math.floor(size / cellW) * Math.floor(size / cellH) < ATLAS_MIN_SLOTS && size * 2 <= maxSize) size *= 2;
+    const size = atlasSize(cellW, cellH, maxSize);
     this.size = size;
     this.cols = Math.floor(size / cellW);
     this.capacity = this.cols * Math.floor(size / cellH);
@@ -80,12 +127,20 @@ export class Atlas {
     this.font = '';
     this.generation++;
     this.full = false;
-    for (let cp = 0x21; cp < 0x7f; cp++) {
-      this.glyph(cp, 0, false);
-      this.glyph(cp, STYLE_BOLD, false);
+    // Pre-warm into at most half the slots, so a big cell size still leaves room for the game's
+    // own glyphs and a reset can't recurse through warming.
+    const budget = this.capacity >> 1;
+    const warm = [];
+    for (let cp = 0x21; cp < 0x7f; cp++) warm.push([cp, 0]);
+    for (let cp = 0x21; cp < 0x7f; cp++) warm.push([cp, STYLE_BOLD]);
+    for (let cp = 0x2500; cp <= 0x259f; cp++) warm.push([cp, 0]);
+    for (let cp = 0x2801; cp <= 0x28ff; cp++) warm.push([cp, 0]);
+    this.warming = true;
+    for (const [cp, style] of warm) {
+      if (this.next >= budget) break;
+      this.glyph(cp, style, false);
     }
-    for (let cp = 0x2500; cp <= 0x259f; cp++) this.glyph(cp, 0, false);
-    for (let cp = 0x2801; cp <= 0x28ff; cp++) this.glyph(cp, 0, false);
+    this.warming = false;
   }
 
   /** Slot (| SLOT_COLOR) for a single codepoint, or NO_GLYPH. */
@@ -122,9 +177,10 @@ export class Atlas {
   // once (callers see generation change and rebuild); a second overflow before takeDirty() draws
   // nothing for the rest of that frame.
   add(text, cp, style, n) {
+    if (n > this.cols) return NO_GLYPH;
     if (this.next % this.cols > this.cols - n) this.next += this.cols - (this.next % this.cols);
     if (this.next + n > this.capacity) {
-      if (this.full) return NO_GLYPH;
+      if (this.full || this.warming) return NO_GLYPH;
       this.reset();
       this.full = true;
       return this.add(text, cp, style, n);
@@ -137,7 +193,7 @@ export class Atlas {
     const w = cellW * n;
     const ctx = this.ctx;
     ctx.clearRect(x, y, w, cellH);
-    let color = false;
+    const color = !isShape(cp) && cp >= 0x80 && isColorEmoji(text);
     if (n === 1 && isShape(cp)) {
       const r = shapeRects(cp, cellW, cellH);
       for (let i = 0; i < r.length; i += 5) {
@@ -156,7 +212,6 @@ export class Atlas {
       const adv = this.m.advance * n;
       ctx.fillText(text, x + Math.max(0, (w - adv) / 2), y + this.m.baseline, w);
       ctx.restore();
-      if (cp >= 0x80) color = hasColor(ctx.getImageData(x, y, w, cellH).data);
     }
     this.dirtyY0 = Math.min(this.dirtyY0, y);
     this.dirtyY1 = Math.max(this.dirtyY1, y + cellH);
@@ -178,12 +233,4 @@ export class Atlas {
     this.dirtyY0 = 0;
     this.dirtyY1 = Math.max(this.dirtyY1, Math.ceil(this.next / this.cols) * this.m.cellH);
   }
-}
-
-// A glyph has its own colors when any visible pixel isn't gray.
-function hasColor(d) {
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] > 32 && (Math.abs(d[i] - d[i + 1]) > 8 || Math.abs(d[i + 1] - d[i + 2]) > 8)) return true;
-  }
-  return false;
 }

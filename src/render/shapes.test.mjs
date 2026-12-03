@@ -162,6 +162,86 @@ test('braille draws one square dot per bit, the same in every cell', () => {
   }
 });
 
+test('stroke width rounds the cell width / 10', () => {
+  assert.deepEqual([5, 10, 14, 15, 19, 25, 30].map(strokeWidth), [1, 1, 1, 2, 2, 3, 3]);
+});
+
+test('braille bits map to dots 1-8 in Unicode order', () => {
+  // [column, row] for bits 0-7: dots 1, 2, 3, 4, 5, 6, 7, 8.
+  const expect = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]];
+  for (const [w, h] of [[10, 20], [20, 40], [12, 25]]) {
+    for (let b = 0; b < 8; b++) {
+      const [x, y, rw, rh] = shapeRects(0x2800 + (1 << b), w, h);
+      const col = x + rw / 2 < w / 2 ? 0 : 1;
+      const row = Math.floor((y + rh / 2) / (h / 4));
+      assert.deepEqual([col, row], expect[b], `${w}x${h} bit ${b}`);
+    }
+  }
+});
+
+test('quadrants cover exactly the quarters their names say', () => {
+  // Bits: UL 1, UR 2, LL 4, LR 8, for ▖ ▗ ▘ ▙ ▚ ▛ ▜ ▝ ▞ ▟.
+  const want = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14];
+  for (const [w, h] of [[10, 20], [20, 40], [7, 13]]) {
+    want.forEach((mask, i) => {
+      const px = raster(0x2596 + i, w, h);
+      const at = (x, y) => (px[Math.floor(y) * w + Math.floor(x)] ? 1 : 0);
+      const got = at(w / 4, h / 4) | (at((3 * w) / 4, h / 4) << 1) | (at(w / 4, (3 * h) / 4) << 2) | (at((3 * w) / 4, (3 * h) / 4) << 3);
+      assert.equal(got, mask, `U+${(0x2596 + i).toString(16)} ${w}x${h}`);
+    });
+  }
+});
+
+test('dashed lines have 2, 3, or 4 dashes as named', () => {
+  const runs = (line) => line.reduce((n, v, i) => n + (v && !line[i - 1] ? 1 : 0), 0);
+  const cases = [[0x2504, 3], [0x2505, 3], [0x2508, 4], [0x2509, 4], [0x254c, 2], [0x254d, 2]];
+  const vcases = [[0x2506, 3], [0x2507, 3], [0x250a, 4], [0x250b, 4], [0x254e, 2], [0x254f, 2]];
+  for (const [w, h] of [[10, 20], [20, 40]]) {
+    for (const [cp, n] of cases) {
+      const px = raster(cp, w, h);
+      const y = Math.floor((h - strokeWidth(w)) / 2);
+      assert.equal(runs([...px.slice(y * w, y * w + w)]), n, `U+${cp.toString(16)} ${w}x${h}`);
+    }
+    for (const [cp, n] of vcases) {
+      const px = raster(cp, w, h);
+      const x = Math.floor((w - strokeWidth(w)) / 2);
+      assert.equal(runs(Array.from({ length: h }, (_, y) => px[y * w + x])), n, `U+${cp.toString(16)} ${w}x${h}`);
+    }
+  }
+});
+
+test('╱ runs top-right to bottom-left, ╲ top-left to bottom-right', () => {
+  for (const [w, h] of [[10, 20], [20, 40]]) {
+    const rise = raster(0x2571, w, h);
+    const fall = raster(0x2572, w, h);
+    const at = (px, x, y) => px[y * w + x];
+    assert.ok(at(rise, w - 1, 0) && at(rise, 0, h - 1) && !at(rise, 0, 0) && !at(rise, w - 1, h - 1), `╱ ${w}x${h}`);
+    assert.ok(at(fall, 0, 0) && at(fall, w - 1, h - 1) && !at(fall, w - 1, 0) && !at(fall, 0, h - 1), `╲ ${w}x${h}`);
+  }
+});
+
+test('double corners join inner to inner and outer to outer', () => {
+  for (const [w, h] of [[10, 20], [12, 25], [20, 40]]) {
+    const t = strokeWidth(w);
+    const xa = Math.floor((w - 3 * t) / 2);
+    const ya = Math.floor((h - 3 * t) / 2);
+    const xb = xa + 2 * t;
+    const yb = ya + 2 * t;
+    const gapX = xa + t; // between the two vertical strokes
+    // [cp, inner corner x, inner corner y, outer line y]
+    for (const [cp, ix, iy, outerY] of [[0x2554, xb, yb, ya], [0x2557, xa, yb, ya], [0x255a, xb, ya, yb], [0x255d, xa, ya, yb]]) {
+      const px = raster(cp, w, h);
+      const at = (x, y) => px[y * w + x] > 0;
+      const name = `U+${cp.toString(16)} ${w}x${h}`;
+      assert.ok(at(ix, iy), `${name}: inner corner drawn`);
+      assert.ok(!at(gapX, iy), `${name}: inner line stops at its vertical`);
+      assert.ok(at(gapX, outerY), `${name}: outer line runs past the gap`);
+    }
+    const cross = raster(0x256c, w, h); // ╬: the middle square between all four strokes is empty
+    assert.ok(!cross[(ya + t) * w + xa + t] && !cross[ya * w + xa + t] && !cross[(ya + t) * w + xa], `╬ ${w}x${h}`);
+  }
+});
+
 // Number of 4-connected covered regions.
 function components(px, w, h) {
   const seen = new Uint8Array(w * h);

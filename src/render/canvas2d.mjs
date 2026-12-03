@@ -1,13 +1,15 @@
 // Canvas2D renderer: the fallback where WebGL2 isn't available (no GPU, blocklisted, or an
 // engine without OffscreenCanvas WebGL2). Same interface as webgl2.mjs. Redraws only damaged
 // rows: background runs, then text with fillText, shapes as rects from shapes.mjs (whole device
-// px, no seams), then underline, strike, and cursor. theme="crt" draws rows into a buffer and
-// composes scanlines, vignette, rounded glass, and flicker on top (no curvature or glow here).
+// px, no seams), then underline (all five styles, as WebGL2 draws them), strike, and cursor.
+// theme="crt" draws rows into a buffer and composes scanlines, vignette, rounded glass, and flicker
+// on top. No curvature and no glow here: the fallback keeps the CRT look partial on purpose
+// (ruled 2026-12-03; the owner reviews it in lapidary, Phase 8b).
 // Used by: renderer.mjs.
 
 import { ATTR } from '../core/screen.mjs';
 import { CRT } from '../knobs.mjs';
-import { cellMetrics, fontFor, makeCanvas, STYLE_BOLD, STYLE_ITALIC } from './atlas.mjs';
+import { cellMetrics, fontFor, fontSettled, isColorEmoji, makeCanvas, settleFont, STYLE_BOLD, STYLE_ITALIC } from './atlas.mjs';
 import { isShape, shapeRects } from './shapes.mjs';
 import {
   canvasSize, cellColors, css, cursorLook, CURSOR_BAR, CURSOR_BLOCK, CURSOR_HOLLOW, CURSOR_NONE,
@@ -47,6 +49,14 @@ export class Canvas2DRenderer {
     this.o.focused = on;
   }
 
+  setReducedMotion(on) {
+    this.o.reducedMotion = on;
+  }
+
+  get fontSettled() {
+    return fontSettled(this);
+  }
+
   invalidate() {
     this.full = true;
   }
@@ -54,6 +64,7 @@ export class Canvas2DRenderer {
   resize({ cols = this.cols, rows = this.rows, fontPx = this.o.fontPx, fontFamily = this.o.fontFamily, dpr = this.o.dpr }) {
     if (!this.m || fontPx !== this.o.fontPx || fontFamily !== this.o.fontFamily || dpr !== this.o.dpr) {
       this.m = cellMetrics(fontPx, fontFamily, dpr);
+      this.settle = 0;
       this.shapes.clear();
     }
     Object.assign(this.o, { fontPx, fontFamily, dpr });
@@ -66,6 +77,38 @@ export class Canvas2DRenderer {
     this.buffer = null;
     this.full = true;
     return this.size;
+  }
+
+  // Underline style ul (1 single, 2 double, 3 curly, 4 dotted, 5 dashed) under w px from left,
+  // pixel for pixel what CELL_FS in webgl2.mjs draws (x phases use the absolute device x).
+  underline(ctx, ul, left, top, w) {
+    const { cellW, cellH, lineW: lw, underlineY: y0 } = this.m;
+    if (ul === 1) ctx.fillRect(left, top + y0, w, lw);
+    else if (ul === 2) {
+      const t = Math.max(0, Math.min(y0, cellH - 3 * lw));
+      ctx.fillRect(left, top + t, w, lw);
+      ctx.fillRect(left, top + t + 2 * lw, w, lw);
+    } else if (ul === 3) {
+      const amp = lw * 1.5;
+      for (let px = left; px < left + w; px++) {
+        const c = y0 + 0.5 * lw + amp * Math.sin((6.2831853 * px) / cellW);
+        let a = -1;
+        let b = -1;
+        for (let y = 0; y < cellH; y++) {
+          if (Math.abs(y + 0.5 - c) <= lw * 0.75) {
+            if (a < 0) a = y;
+            b = y;
+          }
+        }
+        if (a >= 0) ctx.fillRect(px, top + a, 1, b - a + 1);
+      }
+    } else if (ul === 4) {
+      const d = Math.max(lw, 2);
+      for (let px = left; px < left + w; px++) if (Math.floor(px / d) % 2 === 0) ctx.fillRect(px, top + y0, 1, lw);
+    } else {
+      const on = Math.floor((cellW * 2 + 2) / 3);
+      for (let x = left; x < left + w; x += cellW) ctx.fillRect(x, top + y0, on, lw);
+    }
   }
 
   rects(cp) {
@@ -135,17 +178,21 @@ export class Canvas2DRenderer {
           ctx.beginPath();
           ctx.rect(left, top, cellW * n, cellH);
           ctx.clip();
+          // An emoji keeps its own colors; white for a font without color glyphs, as the atlas does.
+          if (cp >= 0x80 && isColorEmoji(text)) ctx.fillStyle = '#fff';
           ctx.fillText(text, left + Math.max(0, (cellW - advance) * n / 2), top + baseline, cellW * n);
           ctx.restore();
         }
       }
       const ul = (a & ATTR.UL_MASK) >> ATTR.UL_SHIFT;
       if (ul) {
-        const yy = ul === 2 ? Math.max(0, Math.min(underlineY, cellH - 3 * lineW)) : underlineY;
-        ctx.fillRect(left, top + yy, cellW * n, lineW);
-        if (ul === 2) ctx.fillRect(left, top + yy + 2 * lineW, cellW * n, lineW);
+        ctx.fillStyle = css(fg);
+        this.underline(ctx, ul, left, top, cellW * n);
       }
-      if (a & ATTR.STRIKE) ctx.fillRect(left, top + strikeY, cellW * n, lineW);
+      if (a & ATTR.STRIKE) {
+        ctx.fillStyle = css(fg);
+        ctx.fillRect(left, top + strikeY, cellW * n, lineW);
+      }
     }
     if (onCursor && cur.shape !== CURSOR_BLOCK) {
       const left = cur.x * cellW;
@@ -165,7 +212,11 @@ export class Canvas2DRenderer {
   }
 
   draw(screen, now = 0) {
-    if (screen.cols !== this.cols || screen.rows !== this.rows) this.resize({ cols: screen.cols, rows: screen.rows });
+    settleFont(this);
+    if (screen.cols !== this.cols || screen.rows !== this.rows) {
+      this.resize({ cols: screen.cols, rows: screen.rows });
+      this.o.onSize?.(this.size);
+    }
     const cur = cursorLook(screen, now, this.o.focused !== false);
     const flicker = this.crt && !this.o.reducedMotion && (now % CRT.flickerMs) / CRT.flickerMs >= CRT.flickerAt;
     const last = this.last;

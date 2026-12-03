@@ -27,23 +27,33 @@ const pct = (xs, p) => {
 
 export function start(canvas, o, post) {
   const scene = SCENES[o.scene];
-  const screen = new Screen({ cols: scene.cols, rows: scene.rows });
+  const cols = o.cols || scene.cols;
+  const rows = o.rows || scene.rows;
+  const screen = new Screen({ cols, rows });
   screen.write(scene.bytes);
   const r = createRenderer(canvas, {
-    cols: scene.cols, rows: scene.rows, dpr: o.dpr, theme: scene.theme ?? 'crisp', prefer: o.prefer, reducedMotion: true,
+    cols, rows, dpr: o.dpr, theme: scene.theme ?? 'crisp', prefer: o.prefer, reducedMotion: true,
+    ...(o.fontPx ? { fontPx: o.fontPx } : {}), breakShadersForTest: o.breakShaders,
+    onSize: () => sizeMsg(),
   });
-  post({
+  const sizeMsg = () => post({
     type: 'size', kind: r.kind, size: r.size,
     info: { ...gpuInfo(r), worker: typeof WorkerGlobalScope !== 'undefined', workerRaf: typeof requestAnimationFrame === 'function' },
   });
+  sizeMsg();
 
   let frames = 0;
+  let settledSent = false;
   let mode = 'idle'; // idle: draw when changed; perf: full redraw every frame
   let perf = null;
   const tick = (now) => {
     try {
       if (mode === 'perf') perfTick(now);
-      else if (r.draw(screen, now)) post({ type: 'frame', frames: ++frames, restored: r.restored ?? 0 });
+      else if (r.draw(screen, now)) post({ type: 'frame', frames: ++frames, restored: r.restored ?? 0, settled: r.fontSettled });
+      if (!settledSent && r.fontSettled) {
+        settledSent = true;
+        post({ type: 'settled' });
+      }
       if (mode !== 'done') raf(tick);
     } catch (err) {
       post({ type: 'error', message: String(err?.stack || err) });
@@ -86,6 +96,27 @@ export function start(canvas, o, post) {
     } else if (msg.type === 'perf') {
       perf = { bytes: [0, 1, 2, 3].map((k) => new TextEncoder().encode(perfFrame(k))), i: 0, warm: msg.warm ?? 30, frames: msg.frames ?? 300, draw: [], synced: [], interval: [], lastNow: 0 };
       mode = 'perf';
+    } else if (msg.type === 'write') {
+      screen.write(msg.data);
+    } else if (msg.type === 'focus') {
+      r.setFocused(msg.on);
+    } else if (msg.type === 'resize') {
+      // A grid resize and/or a DPR change (the window moved to another display).
+      if (msg.cols) screen.resize(msg.cols, msg.rows);
+      r.resize({ cols: screen.cols, rows: screen.rows, ...(msg.dpr ? { dpr: msg.dpr } : {}) });
+      sizeMsg();
+    } else if (msg.type === 'thrash') {
+      // Full redraws of the perf content at this grid; reports whether the atlas ever reset.
+      const gen0 = r.atlas?.generation;
+      for (let k = 0; k < (msg.frames ?? 30); k++) {
+        screen.write(perfFrame(k, screen.cols, screen.rows));
+        r.draw(screen, k * 16);
+      }
+      post({ type: 'thrash', gen0, gen1: r.atlas?.generation, atlasSize: r.atlas?.size, capacity: r.atlas?.capacity });
+    } else if (msg.type === 'destroy') {
+      mode = 'done';
+      r.destroy();
+      post({ type: 'destroyed', lost: r.gl ? r.gl.isContextLost() : null });
     }
   };
 }
