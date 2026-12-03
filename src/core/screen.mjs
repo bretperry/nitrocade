@@ -354,7 +354,7 @@ export class Screen {
   }
 
   print(cp) {
-    if (this.joinOk && this.join(cp)) return;
+    if (cp >= 0x300 && this.joinOk && this.join(cp)) return; // nothing below U+0300 joins
     const w = cpWidth(cp);
     if (w === 0) return;
     const cols = this.cols;
