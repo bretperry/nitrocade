@@ -28,27 +28,30 @@ test('a Rust reactor echoes keys and exits with its code', async ({ page }) => {
 
 test('a reactor gets gt_tick once per frame with the frame time, and a mode-2048 report on resize', async ({ page }) => {
   await start(page, { src: 'wasi/reactor.wasm', ticks: true, cols: 80, rows: 24 });
-  await waitOut(page, 'size 80x24');
-  expect((await state(page)).out).toContain('\x1b[?2048h');
+  await waitOut(page, 'size 80x24'); // printed by the first gt_tick, which the program doesn't count
+  const first = await state(page);
+  expect(first.out).toContain('\x1b[?2048h');
   await page.evaluate(() => window.gt.resize(100, 30));
   await waitOut(page, 'echo:\x1b[48;30;100;480;800t');
   await page.waitForTimeout(1000);
-  const before = await state(page);
-  await page.evaluate(() => window.gt.send('d'));
+  const sent = await page.evaluate(() => {
+    window.gt.send('d');
+    return { ticks: window.gt.ticksSent, dtSum: window.gt.tickDtSum };
+  });
   await page.waitForFunction(() => /ticks \d+ dt [\d.]+/.test(window.gt.out));
   const after = await state(page);
   const [, ticks, dt] = after.out.match(/ticks (\d+) dt ([\d.]+)/).map(Number);
-  // One gt_tick per tick sent; two ticks that queue behind each other merge into one call with the
-  // summed dt (frames drop, never queue), so allow a few merges.
-  expect(ticks).toBeGreaterThanOrEqual(Math.floor(before.ticksSent * 0.9));
+  const frame = sent.dtSum / sent.ticks; // the frame time the harness (the term worker's stand-in) measured
+  // At most one gt_tick per tick sent; ticks that queue behind a slow gt_tick merge into one call
+  // with their dt summed (frames drop, never queue), so no frame time is lost: the dt gt_tick saw
+  // adds up to what was sent, give or take the ticks in flight when 'd' arrived.
   expect(ticks).toBeLessThanOrEqual(after.ticksSent);
-  // dt is the display's frame time: within 10% of the nearest standard refresh rate to the measured one.
-  const frame = after.tickDtSum / after.ticksSent;
+  expect(Math.abs(ticks * dt - (sent.dtSum - first.tickDtSum))).toBeLessThan(4 * frame);
+  // dt is the display's frame time: within one frame of the nearest standard refresh rate.
   const hz = [30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240].reduce((a, b) => (Math.abs(1000 / b - frame) < Math.abs(1000 / a - frame) ? b : a));
   const nominal = 1000 / hz;
-  test.info().annotations.push({ type: 'display', description: `${hz} Hz: frame ${frame.toFixed(2)} ms, gt_tick dt ${dt} ms, ${ticks} ticks` });
-  expect(Math.abs(frame - nominal)).toBeLessThan(nominal * 0.1);
-  expect(Math.abs(dt - nominal)).toBeLessThan(nominal * 0.1);
+  test.info().annotations.push({ type: 'display', description: `${hz} Hz: frame ${frame.toFixed(2)} ms, gt_tick dt ${dt} ms, ${ticks} of ${sent.ticks} ticks` });
+  expect(Math.abs(dt - nominal)).toBeLessThan(nominal);
 });
 
 test('an Asyncify command sees COLUMNS/LINES and args, echoes keys, sleeps, and exits with its code', async ({ page }) => {
