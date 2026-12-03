@@ -35,6 +35,49 @@ test.describe('keyboard and focus', () => {
     await page.keyboard.press('ArrowUp');
     await waitLog(page, 'a|\\x09|\\x1b[A');
     expect(await page.evaluate(() => document.activeElement.id)).not.toBe('after');
+    // keys the program takes are prevented, so arrows and space never scroll the page
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Space');
+    const kd = await page.evaluate(() => window.keydowns.filter((k) => ['ArrowDown', ' ', 'Tab'].includes(k.key)));
+    expect(kd.length).toBe(3);
+    expect(kd.every((k) => k.prevented)).toBe(true);
+  });
+
+  test('the wheel goes to the program only in a mouse mode; otherwise the page scrolls', async ({ page }) => {
+    await open(page, { args: '["--mouse"]' });
+    await focusGame(page);
+    const wheel = () => page.evaluate(() => {
+      const c = document.querySelector('game-term').shadowRoot.querySelector('canvas');
+      const r = c.getBoundingClientRect();
+      const ev = new WheelEvent('wheel', { deltaY: 100, clientX: r.left + 30, clientY: r.top + 30, bubbles: true, cancelable: true, composed: true });
+      c.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+    expect(await wheel()).toBe(true);
+    await waitLog(page, '\\x1b[<65;');
+    await open(page, {});
+    await focusGame(page);
+    expect(await wheel()).toBe(false);
+  });
+
+  test('Esc cancels while loading; Enter and clicks are swallowed', async ({ page }) => {
+    await page.route('**/js/keylog.mjs', async (r) => {
+      await new Promise((x) => setTimeout(x, 1500));
+      await r.continue();
+    });
+    const q = encodeURIComponent(JSON.stringify({ src: '../js/keylog.mjs', autoplay: 'click', cols: '80', rows: '24' }));
+    await page.goto(`${PAGE}?attrs=${q}`);
+    await page.waitForFunction(() => window.ready);
+    await page.locator('game-term').click({ position: { x: 100, y: 100 } });
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'loading');
+    await page.keyboard.press('Enter');
+    await page.locator('game-term').click({ position: { x: 120, y: 120 } });
+    expect(await page.evaluate(() => document.querySelector('game-term').state)).toBe('loading');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('game-term').state === 'idle');
+    expect(await page.evaluate(() => window.events)).toEqual(['loading', 'idle']);
+    await page.waitForTimeout(1800); // the aborted load never starts anything
+    expect(await page.evaluate(() => document.querySelector('game-term').state)).toBe('idle');
   });
 
   test('Esc held ESC_HOLD_MS sends one Esc, not a burst, and moves focus to the toolbar; the next Tab leaves', async ({ page }) => {
