@@ -10,6 +10,8 @@
 //   KEY_TO_APPLY_MS   keydown.timeStamp → the probe's echo applied in the term worker, p95    (every engine)
 //   FRAMES_LATE_MAX   rAFs between the echo applied and the frame that draws it, beyond the next one
 //   HOST_TASK_MAX_MS  main-thread time of one input handler
+// The redraw test fails on a software renderer (SwiftShader, llvmpipe, Basic Render): the renderer string is printed
+// with every run, and PERF_ALLOW_SOFTWARE=1 lets a software run through for a recorded-only look.
 // The key and load numbers come from the ?gt-debug hooks (src/host/debug.mjs): clocks are aligned by epoch ms
 // (performance.timeOrigin + performance.now()). A load budget is held when the median of LOAD_RUNS cold runs is within
 // it; every run is printed. Display Hz is recorded with each key run.
@@ -22,6 +24,7 @@ import {
 
 const FIXTURE = '/e2e/fixtures/render/index.html';
 const HOST = '/e2e/fixtures/host/index.html';
+const SOFTWARE_RENDERER = /swiftshader|llvmpipe|software|basic render/i;
 const LOAD_RUNS = 5;
 const KEYS = 200;
 const KEY_GAP_MS = 30;
@@ -56,6 +59,8 @@ test(`200×60 full redraw in the term worker: p95 ≤ FRAME_BUDGET_MS (${FRAME_B
   note(info, `${browserName} ${perf.kind} ${perf.cols}×${perf.rows} · draw p50 ${perf.draw.p50.toFixed(2)} p95 ${perf.draw.p95.toFixed(2)} max ${perf.draw.max.toFixed(2)} ms · with GPU finish p50 ${perf.synced.p50.toFixed(2)} p95 ${perf.synced.p95.toFixed(2)} max ${perf.synced.max.toFixed(2)} ms · frame interval p50 ${perf.interval.p50.toFixed(1)} ms · ${gl.renderer}`);
   expect(perf.kind).toBe('webgl2');
   expect(gl.worker).toBe(true);
+  // A real GPU, not SwiftShader or another software rasterizer (which also reports webgl2): printed above, asserted here.
+  if (!process.env.PERF_ALLOW_SOFTWARE) expect(gl.renderer, `renderer "${gl.renderer}" is a software rasterizer: run on the mini's GPU, or set PERF_ALLOW_SOFTWARE=1 for a recorded-only run`).not.toMatch(SOFTWARE_RENDERER);
   expect(perf.draw.p95, 'CPU draw time').toBeLessThanOrEqual(FRAME_BUDGET_MS);
   expect(perf.synced.p95, 'draw plus the GPU finishing it').toBeLessThanOrEqual(FRAME_BUDGET_MS);
 });
@@ -131,13 +136,13 @@ test(`key to apply p95 ≤ ${KEY_TO_APPLY_MS} ms, frames late ≤ ${FRAMES_LATE_
     await page.waitForTimeout(KEY_GAP_MS);
   }
   await page.waitForFunction((n) => window.__gtDebug.echoes.length >= n, KEYS, { timeout: 15000 });
-  const { keys, echoes, tasks } = await page.evaluate(() => ({ keys: window.__gtDebug.keys.filter((k) => k.used), echoes: window.__gtDebug.echoes, tasks: window.__gtDebug.tasks }));
+  const { keys, echoes, tasks, dropped } = await page.evaluate(() => ({ keys: window.__gtDebug.keys.filter((k) => k.used), echoes: window.__gtDebug.echoes, tasks: window.__gtDebug.tasks, dropped: window.__gtDebug.droppedKeys }));
   // Match the n-th used keydown to echo #n, and check the echo's bytes are that key's.
   const apply = [];
   const late = [];
   let wrong = 0;
   for (const e of echoes) {
-    const k = keys[e.seq - 1];
+    const k = keys[e.seq - 1 - dropped];
     if (!k || String.fromCharCode(Number.parseInt(e.hex, 16)) !== k.key) {
       wrong++;
       continue;

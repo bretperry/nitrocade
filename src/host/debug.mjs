@@ -3,7 +3,10 @@
 //   an overlay in the element's top-left, 4 times a second: fps, frame ms, key-to-apply ms (last, p95), frames late,
 //   bytes/s, renderer · thread, WASI mode;
 //   globalThis.__gtDebug, for e2e/perf.spec.mjs:
-//     keys     [{at, key, used}]        per keydown: at = keydown.timeStamp + performance.timeOrigin (epoch ms)
+//     keys     [{at, key, used}]        per keydown: at = keydown.timeStamp + performance.timeOrigin (epoch ms); only the last
+//                                       KEEP (20000) are kept, and droppedKeys counts the used keys trimmed from the front, so
+//                                       echo #seq answers used key number (seq - 1 - droppedKeys) of this list: matching holds
+//                                       past KEEP keys (a spec that sends more than KEEP keys in one run still matches)
 //     echoes   [{seq, hex, applied, drawn, late}]   per latency-probe echo ("#<seq> <hex> <t>", demos/latency-probe.mjs),
 //                                       from the term engine: applied = epoch ms the bytes reached the screen,
 //                                       drawn = epoch ms the frame that draws them was submitted, late = rAFs
@@ -31,7 +34,7 @@ const p95 = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 
  * @param {() => {thread: string, renderer: string, wasi: string}} info
  */
 export function createDebug(box, info) {
-  const st = { keys: [], echoes: [], tasks: [], startAt: 0, firstApplied: 0, firstDrawn: 0, frames: 0, late: 0, bytes: 0, frameMs: 0 };
+  const st = { keys: [], droppedKeys: 0, echoes: [], tasks: [], startAt: 0, firstApplied: 0, firstDrawn: 0, frames: 0, late: 0, bytes: 0, frameMs: 0 };
   globalThis.__gtDebug = st;
   const el = document.createElement('pre');
   el.setAttribute('aria-hidden', 'true');
@@ -41,7 +44,10 @@ export function createDebug(box, info) {
   let last = { at: performance.now(), frames: 0, bytes: 0 };
   const push = (list, v) => {
     list.push(v);
-    if (list.length > KEEP) list.splice(0, list.length - KEEP);
+    if (list.length > KEEP) {
+      const cut = list.splice(0, list.length - KEEP);
+      if (list === st.keys) st.droppedKeys += cut.filter((k) => k.used).length;
+    }
   };
   const timer = setInterval(() => {
     if (!box.isConnected) return;
@@ -80,7 +86,7 @@ ${i.renderer} · ${i.thread} · wasi ${i.wasi}`;
         push(st.echoes, e);
         st.late += e.late;
         // the key this echo answers: the seq-th used keydown since the run began (the probe counts one per read)
-        const k = st.keys.filter((x) => x.used)[e.seq - 1];
+        const k = st.keys.filter((x) => x.used)[e.seq - 1 - st.droppedKeys];
         if (k) apply.push(e.applied - k.at);
       }
     },

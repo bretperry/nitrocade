@@ -15,6 +15,8 @@
 //   title {runId, title}; bell {runId}; frame {frames}; rows {rows}; link {url}; error {message}
 // With init.debug (the page has ?gt-debug) the engine also posts {t: 'dbg', frames, frameMs, bytes, ticks, echoes,
 // firstApplied, firstDrawn} after each frame: the timing facts the overlay and e2e/perf.spec.mjs read (src/host/debug.mjs).
+// "late" in an echo is the engine's own deferral: rAF callbacks that ran between the output being applied and the
+// frame that drew it, beyond the next one. It is not a missed vsync, and says nothing about the compositor or display.
 // Title, bell, and the mode mirror leave once per frame (latest wins, at most one bell), so a
 // program looping them can't flood the host's main thread. Output past the screen is acked to the
 // program once applied (src/runner/js.mjs OUT_MAX_PENDING_BYTES), and each frame a reactor WASI

@@ -55,7 +55,9 @@ test('the entry is one ES module with the element, play.html, and nothing it imp
   const ast = parse(entry, { ecmaVersion: 2023, sourceType: 'module' });
   assert.deepEqual(ast.body.filter((n) => n.type === 'ImportDeclaration').map((n) => n.source.value), []);
   const names = ast.body.filter((n) => n.type === 'ExportNamedDeclaration').flatMap((n) => n.declaration.declarations.flatMap((d) => d.id.properties.map((p) => p.key.name)));
-  assert.deepEqual(names.sort(), ['GameTerm', 'SRC_POLICY', 'allowedBy', 'checkPlaySrc', 'cleanTitle', 'fileName', 'parseAllow']);
+  // the public API is GameTerm; play.html's helpers sit under one __internal export, so 1.0 does not freeze them
+  assert.deepEqual(names.sort(), ['GameTerm', '__internal']);
+  assert.match(entry, /export const \{ GameTerm, __internal \} = /);
   assert.match(entry, /const ROOT = '\.\/';/, 'the asset root is the entry\'s own directory');
   assert.match(entry, /SANDBOX_PATH = 'sandbox\.html'/);
   assert.match(entry, /TERM_WORKER_PATH = 'term-worker\.js'/);
@@ -68,8 +70,8 @@ test('the term worker is one classic script: no import, export, or import.meta',
   assert.doesNotMatch(files.get('term-worker.js'), /\bimport\.meta\b|^\s*(?:import|export)\b/m);
 });
 
-test('play.html in dist imports the built entry', () => {
-  assert.match(files.get('play.html'), /from '\.\/game-term\.js'/);
+test('play.html in dist imports the built entry, through __internal only', () => {
+  assert.match(files.get('play.html'), /import \{ __internal \} from '\.\/game-term\.js'/);
   assert.doesNotMatch(files.get('play.html'), /\/src\//);
 });
 
