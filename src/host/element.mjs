@@ -247,7 +247,7 @@ export class GameTerm extends HTMLElement {
     const canvas = h('canvas', { part: 'canvas' });
     this.#canvas = canvas;
     const cap = h('textarea', {
-      class: 'cap', 'aria-label': this.#label(), role: 'application', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off',
+      class: 'cap', 'aria-label': this.#label(), autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off',
       spellcheck: 'false', rows: '1', tabindex: '-1',
     });
     const gate = h('div', { class: 'gate', tabindex: '0', role: 'button' });
@@ -257,6 +257,8 @@ export class GameTerm extends HTMLElement {
     const strip = h('div', { class: 'strip', hidden: true });
     const hint = h('div', { class: 'hint', hidden: true, 'aria-hidden': 'true' });
     const live = h('div', { class: 'live', role: 'status', 'aria-live': 'polite' });
+    // The visual hint is aria-hidden; this region says the same words once, on the first focus.
+    const hintLive = h('div', { class: 'live hint-live', 'aria-live': 'polite' });
     const sr = h('pre', { class: 'sr', hidden: true, 'aria-live': 'off', role: 'region', 'aria-label': 'Screen rows as text' });
     const btn = (label, title, on, extra = {}) => h('button', { type: 'button', title, 'aria-label': title, onclick: on, ...extra, text: label });
     const toolbar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': 'Terminal controls', hidden: true });
@@ -281,10 +283,10 @@ export class GameTerm extends HTMLElement {
       to.focus();
     });
     for (const x of toolbar.querySelectorAll('button')) x.tabIndex = x === fsBtn ? 0 : -1;
-    const box = h('div', { class: 'box', part: 'box' }, canvas, cap, gate, overlay, panel, tooSmall, strip, sr, hint, toolbar, live);
+    const box = h('div', { class: 'box', part: 'box' }, canvas, cap, gate, overlay, panel, tooSmall, strip, sr, hint, toolbar, live, hintLive);
     overlay.remove();
     root.append(box);
-    this.#els = { box, canvas, cap, gate, panel, tooSmall, strip, hint, toolbar, fsBtn, restartBtn, srBtn, closeBtn, live, sr };
+    this.#els = { box, canvas, cap, gate, panel, tooSmall, strip, hint, toolbar, fsBtn, restartBtn, srBtn, closeBtn, live, sr, hintLive };
     if (debugRequested()) this.#dbg = createDebug(box, () => ({ thread: this.#engine?.kind ?? '-', renderer: this.#kind ?? '-', wasi: this.#wasiMode ?? '-' }));
 
     this.#lc = createLifecycle({
@@ -944,7 +946,13 @@ export class GameTerm extends HTMLElement {
   #firstFocusHint() {
     if (this.#hintShown) return;
     this.#hintShown = true;
-    this.#showHint("Tab is the game's · hold Esc to leave", HINT_MS);
+    const text = "Tab is the game's · hold Esc to leave";
+    this.#showHint(text, HINT_MS);
+    const say = this.#els.hintLive;
+    say.textContent = text;
+    setTimeout(() => {
+      say.textContent = '';
+    }, HINT_MS);
   }
 
   #showHint(text, ms, cls = '') {
@@ -1149,6 +1157,10 @@ export class GameTerm extends HTMLElement {
     const on = this.#els.srBtn.getAttribute('aria-pressed') !== 'true';
     this.#els.srBtn.setAttribute('aria-pressed', String(on));
     this.#els.sr.hidden = !on;
+    // Scrollable text must be keyboard-reachable. It is a tab stop only while shown, and sits after the
+    // capture textarea (whose Tab goes to the program), so it never takes Tab from the game.
+    if (on) this.#els.sr.tabIndex = 0;
+    else this.#els.sr.removeAttribute('tabindex');
     this.#engine?.post({ t: 'rows', on });
   }
 

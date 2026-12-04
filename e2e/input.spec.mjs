@@ -3,7 +3,7 @@
 // its OSC 2 title, which the page reads through the gt-title event.
 
 import { test, expect, devices } from '@playwright/test';
-import { ESC_HOLD_MS, HOST_TASK_MAX_MS } from '../src/knobs.mjs';
+import { ESC_HOLD_MS, HINT_MS, HOST_TASK_MAX_MS } from '../src/knobs.mjs';
 
 const PAGE = '/e2e/fixtures/host/index.html';
 
@@ -283,6 +283,63 @@ test('the first focus shows the hint; blur shows the strip; focus events reach a
   await waitLog(page, '\\x1b[I');
   await page.evaluate(() => document.querySelector('#before').focus());
   await waitLog(page, '\\x1b[O');
+});
+
+test.describe('structure for assistive tech', () => {
+  test('the capture textarea has no ARIA role override and keeps its accessible name', async ({ page }) => {
+    await open(page, {});
+    const cap = await inShadow(page, (el) => {
+      const c = el.shadowRoot.querySelector('.cap');
+      return { role: c.getAttribute('role'), label: c.getAttribute('aria-label') };
+    });
+    expect(cap.role).toBeNull();
+    expect(cap.label).toBeTruthy();
+  });
+
+  test('the first-focus hint is spoken once through a polite live region, then cleared', async ({ page }) => {
+    await open(page, {});
+    const region = () => inShadow(page, (el) => {
+      const l = el.shadowRoot.querySelector('.hint-live');
+      return { text: l.textContent, live: l.getAttribute('aria-live'), hidden: l.closest('[aria-hidden="true"]') !== null };
+    });
+    expect(await region()).toMatchObject({ text: '', live: 'polite', hidden: false });
+    await focusGame(page);
+    await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.querySelector('.hint-live').textContent !== '');
+    expect(await region()).toMatchObject({ text: "Tab is the game's · hold Esc to leave", live: 'polite', hidden: false });
+    // blur and refocus: not announced again (one region write per element)
+    await page.evaluate(() => document.querySelector('#before').focus());
+    await page.waitForTimeout(HINT_MS + 300);
+    expect((await region()).text).toBe(''); // cleared after the hint's own time
+    await focusGame(page);
+    await page.waitForTimeout(300);
+    expect((await region()).text).toBe('');
+  });
+
+  test('screen reader mode text is a tab stop only while shown; Tab still stays in the game', async ({ page }) => {
+    await open(page, {});
+    const srTab = () => inShadow(page, (el) => el.shadowRoot.querySelector('.sr').getAttribute('tabindex'));
+    expect(await srTab()).toBeNull();
+    await focusGame(page);
+    await page.keyboard.press('Tab');
+    expect(await inShadow(page, (el) => el.shadowRoot.activeElement?.className)).toBe('cap');
+    // reach the toolbar the real way (hold Esc), turn the mode on with the keyboard
+    await page.keyboard.down('Escape');
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.down('Escape');
+      await page.waitForTimeout(ESC_HOLD_MS / 12);
+    }
+    await page.waitForFunction(() => document.querySelector('game-term').shadowRoot.activeElement?.closest?.('.toolbar'), null, { timeout: 4000 });
+    await page.keyboard.up('Escape');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Enter');
+    expect(await srTab()).toBe('0');
+    await page.keyboard.press('Shift+Tab');
+    expect(await inShadow(page, (el) => el.shadowRoot.activeElement?.className)).toBe('sr');
+    // off again: not a tab stop
+    await inShadow(page, (el) => el.shadowRoot.querySelector('button[aria-pressed]').click());
+    expect(await srTab()).toBeNull();
+  });
 });
 
 test('OSC 8 opens only on Ctrl/Cmd-click, with the URL shown; a plain click never opens it', async ({ page }) => {
