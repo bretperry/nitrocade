@@ -386,6 +386,12 @@ test.describe('play.html', () => {
     expect(await page.evaluate(() => document.title)).not.toContain('origin null');
   });
 
+  test('play.html has exactly one h1, and it carries the prefixed title text', async ({ page }) => {
+    await play(page, src('e2e/fixtures/js/keylog.mjs'));
+    await page.waitForFunction(() => document.querySelector('h1#gt-title')?.textContent === 'keylog.mjs · origin null');
+    expect(await page.locator('h1').count()).toBe(1);
+  });
+
   test('src off the allowlist shows GT_BLOCKED_SRC with the mockup copy, and is never fetched', async ({ page, request }, info) => {
     const id = uid(info);
     await play(page, src(`${EVIL}/hit/${id}/plasma.wasm`));

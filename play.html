@@ -14,14 +14,14 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
   header { max-width: 1200px; margin: 0 auto; padding: 12px 16px 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
-  #gt-title { font-weight: 600; overflow-wrap: anywhere; }
+  #gt-title { margin: 0; font: inherit; font-weight: 600; overflow-wrap: anywhere; }
   #gt-from { color: var(--muted); font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
   main { max-width: 1200px; margin: 0 auto; padding: 0 16px 24px; }
   game-term { width: 100%; }
 </style>
 </head>
 <body>
-<header><span id="gt-title"></span><span id="gt-from"></span></header>
+<header><h1 id="gt-title"></h1><span id="gt-from"></span></header>
 <main id="mount"></main>
 <script type="module">
   // play.html#src=<url>: plays one game from a link. It reads only `src` from its URL (never `net`, never
