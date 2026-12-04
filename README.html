@@ -158,12 +158,28 @@ export default (io, args) =&gt; main(io, args);</code></pre>
       <h3>Budgets</h3>
       <div class="scroll"><table>
         <tr><th>Budget</th><th>Limit</th><th>Result</th><th>Status</th><th>Source</th></tr>
-        <tr><td colspan="5">Measured numbers are added after the perf run.</td></tr>
+        <tr><td><code>FRAME_BUDGET_MS</code>, 200×60 full redraw, p95</td><td>4 ms</td><td>Chromium: draw 0.30, with GPU finish 2.80 · Firefox: 1.00, 4.00 · WebKit: 1.00, 4.00 (ms)</td><td>measured, <strong>not in the perf slot</strong></td><td><code>e2e/perf.spec.mjs</code>, headed, Apple M2 Pro (Metal), Mac mini, 2026-12-03, tree of 451705c. Firefox and WebKit round timers to 1 ms, so 4.00 sits on the limit</td></tr>
+        <tr><td><code>LOAD_BUDGET_MS</code>, click to first frame, 40 ms RTT / 20 Mbps</td><td>1000 ms</td><td>median 358 (max 399)</td><td>measured, Chromium only, not in the perf slot</td><td>same run; 5 cold runs, CDP network emulation</td></tr>
+        <tr><td>the same from navigation start (<code>autoplay="now"</code>)</td><td>1000 ms</td><td>median 611 (max 618)</td><td>measured, Chromium only</td><td>same run</td></tr>
+        <tr><td><code>LOAD_BUDGET_4G_MS</code>, click to first frame, Fast 4G (9 Mbps, 150 ms RTT)</td><td>2000 ms</td><td>median 1085 (max 1089)</td><td>measured, Chromium only</td><td>same run</td></tr>
+        <tr><td>the same from navigation start</td><td>2000 ms</td><td>median 1777 (max 1809)</td><td>measured, Chromium only</td><td>same run; 223 ms of margin</td></tr>
+        <tr><td><code>KEY_TO_APPLY_MS</code>, keydown to echo applied, p95</td><td>8 ms</td><td>Chromium 1.30 (120 Hz) · Firefox 2.00 (120 Hz) · WebKit 3.00 (59 Hz)</td><td>measured, not in the perf slot</td><td>same run; 200 keys each, 200 of 200 matched to their echo</td></tr>
+        <tr><td><code>FRAMES_LATE_MAX</code></td><td>0</td><td>0 late of 200, in all three</td><td>measured</td><td>same run</td></tr>
+        <tr><td><code>HOST_TASK_MAX_MS</code>, one input handler, max</td><td>2 ms</td><td>Chromium 1.20 · Firefox 1.00 · WebKit 1.00</td><td>measured</td><td>same run</td></tr>
+        <tr><td><code>BUNDLE_MAX_GZ</code>, entry gzipped</td><td>60 000 B</td><td>57 439 B (the term worker, 26 168 B, is a separate file)</td><td>measured</td><td><code>node scripts/build.mjs</code>, Mac mini, Node 26.9, 2026-12-03; <code>scripts/build.test.mjs</code> asserts it</td></tr>
+        <tr><td><code>PARSE_MIN_MBPS</code>, ASCII with SGR</td><td>50 MB/s</td><td>median 83.9 (min 80.4)</td><td>measured</td><td><code>node bench/parse.mjs</code>, Mac mini, load average about 5, 2026-12-03. Emoji 57.4 (floor 30), CJK 61.3 (floor 30)</td></tr>
+        <tr><td><code>LOAD_TIMEOUT_MS</code>, <code>ESC_HOLD_MS</code>, <code>SANDBOX_READY_MS</code>, <code>PASTE_MAX</code>, <code>SCROLLBACK_LINES</code>, <code>MIN_CELL_PX</code></td><td>see <code>src/knobs.mjs</code></td><td>pass</td><td>measured</td><td>the unit and e2e tests below</td></tr>
       </table></div>
 
       <h3>Testing</h3>
       <p>Tier 1, node, every push: <code>node --test</code> covers the core (parser, screen, keys, mouse, paste, width), the renderer's shapes, the host's lifecycle, loader and URL policy, the build, the workflow lint and the zero-dependency check. Tier 2, Playwright in Chromium, Firefox and WebKit: runners, input, isolation (every abuse row), fallbacks, screenshots and the demos, also against the built <code>dist/</code> with <code>E2E_DIST=1</code>. Tier 3, by hand, not yet done: real devices, gamepads and photon latency (filmed key to screen).</p>
-
+      <div class="scroll"><table>
+        <tr><th>Suite</th><th>Result</th><th>Source</th></tr>
+        <tr><td><code>node --test</code></td><td>336 pass, 0 fail</td><td>Mac mini, Node 26.9, 2026-12-03, tree of 451705c</td></tr>
+        <tr><td>Playwright against <code>dist/</code>: demos, isolation, input, js-runner, fallback, states, wasi-runner</td><td>367 pass, 17 skipped (tests for other engines or for JSPI), 0 fail, in Chromium, Firefox and WebKit</td><td><code>E2E_DIST=1 npx playwright test</code>, Playwright 1.49.1 on Node 22.23, Mac mini, 2026-12-03, same tree</td></tr>
+        <tr><td><code>scripts/release-check.mjs</code></td><td>ok (README warnings, version baked, <code>npm pack --dry-run</code> lists only <code>dist/</code>, the READMEs, LICENSE, package.json)</td><td>Mac mini, 2026-12-03</td></tr>
+        <tr><td><code>e2e/unpkg.spec.mjs</code> (the <code>@1</code> snippet from unpkg)</td><td>not run: needs a published version</td><td>unmeasured</td></tr>
+      </table></div>
 
       <h3>Warnings</h3>
       <div class="warn"><code>trusted</code> gives a game full page powers, never on a user-supplied src.</div>
