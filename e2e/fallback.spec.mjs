@@ -61,7 +61,7 @@ test("a trusted program under worker-src 'none' is GT_CSP (it never falls back t
 
 test('a sandbox that never says ready is GT_LOAD_FAILED with its own why, after SANDBOX_READY_MS', async ({ page }) => {
   test.setTimeout(30000);
-  await page.route('**/src/host/sandbox.html', (r) => r.fulfill({ status: 200, contentType: 'text/plain', body: 'not html' }));
+  await page.route('**/sandbox.html', (r) => r.fulfill({ status: 200, contentType: 'text/plain', body: 'not html' }));
   await open(page);
   const t0 = Date.now();
   await settled(page);

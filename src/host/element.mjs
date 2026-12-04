@@ -9,8 +9,9 @@ import { MAX_COLS, MAX_ROWS } from '../core/limits.mjs';
 import { createInput } from './input.mjs';
 import { createLifecycle } from './lifecycle.mjs';
 import { fileName, gtError, loadProgram } from './loader.mjs';
-import { workerSource } from '../runner/js.mjs';
-import { spawnProgram } from './spawn.mjs';
+import { workerSource } from '../runner/worker-source.mjs';
+import { spawnProgram, spawnTermWorker } from './spawn.mjs';
+import { createDebug, debugRequested } from './debug.mjs';
 import { chunkIntegrity, runnerUrl, sandboxUrl, termWorkerUrl } from './sandbox.mjs';
 import { CSS } from './styles.mjs';
 import { parseArgs, parseNet, resolveSrc } from './url-policy.mjs';
@@ -98,6 +99,9 @@ export class GameTerm extends HTMLElement {
   #prevHtmlOverflow = '';
   #lastCell = null;
   #capFocus = false;
+  #dbg = null; // the ?gt-debug overlay and its hooks, or null
+  #kind = null; // the renderer's kind (webgl2 | canvas2d), from the engine
+  #wasiMode = null;
   #toolbarFocus = false;
   #said = '';
   #loadingSince = 0;
@@ -146,6 +150,7 @@ export class GameTerm extends HTMLElement {
       return Promise.resolve();
     }
     const wasLive = this.state === 'loading' || this.state === 'running';
+    if (!wasLive) this.#dbg?.started();
     const done = this.#settleWait();
     this.#lc.dispatch({ type: 'start' });
     return wasLive && this.state === 'running' ? Promise.resolve() : done;
@@ -280,6 +285,7 @@ export class GameTerm extends HTMLElement {
     overlay.remove();
     root.append(box);
     this.#els = { box, canvas, cap, gate, panel, tooSmall, strip, hint, toolbar, fsBtn, restartBtn, srBtn, closeBtn, live, sr };
+    if (debugRequested()) this.#dbg = createDebug(box, () => ({ thread: this.#engine?.kind ?? '-', renderer: this.#kind ?? '-', wasi: this.#wasiMode ?? '-' }));
 
     this.#lc = createLifecycle({
       run: (fx, st) => this.#effect(fx, st),
@@ -536,7 +542,7 @@ export class GameTerm extends HTMLElement {
 
   #initMsg(canvas) {
     return {
-      t: 'init', canvas, version: VERSION, theme: this.#theme(), focused: false,
+      t: 'init', canvas, version: VERSION, theme: this.#theme(), focused: false, debug: !!this.#dbg,
       reducedMotion: !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
       fontFamily: this.getAttribute('font-family') || undefined,
     };
@@ -546,6 +552,11 @@ export class GameTerm extends HTMLElement {
     const canvas = this.#canvas;
     const onMsg = (m) => this.#onEngine(m);
     if (!forceMain && typeof Worker === 'function' && typeof canvas.transferControlToOffscreen === 'function') {
+      const hash = chunkIntegrity(termWorkerUrl().href);
+      if (hash) {
+        this.#startVerified(canvas, hash, onMsg);
+        return;
+      }
       let w = null;
       try {
         w = new Worker(termWorkerUrl(), { type: 'module' });
@@ -579,6 +590,55 @@ export class GameTerm extends HTMLElement {
       }
     }
     this.#startMain();
+  }
+
+  /**
+   * Built (dist/): the term worker is made from verified text (spawnTermWorker), so it starts a moment after the
+   * canvas is handed over; messages queue until it exists. A bad hash fails the load; a worker the page's CSP
+   * refuses falls back to the main thread, like the unbuilt path.
+   */
+  #startVerified(canvas, hash, onMsg) {
+    let off;
+    try {
+      off = canvas.transferControlToOffscreen();
+    } catch {
+      this.#startEngine(true);
+      return;
+    }
+    this.setAttribute('data-render', 'worker');
+    let w = null;
+    let dead = false;
+    const queue = [];
+    const send = (m, t) => (w ? w.postMessage(m, t ?? []) : queue.push([m, t]));
+    this.#engine = { kind: 'worker', post: send, terminate: () => { dead = true; w?.terminate(); } };
+    send(this.#initMsg(off), [off]);
+    this.#sendLayout();
+    spawnTermWorker(termWorkerUrl().href, hash).then((worker) => {
+      if (dead) {
+        worker.terminate();
+        return;
+      }
+      w = worker;
+      let up = false;
+      w.onmessage = (e) => {
+        if (e.data?.t === 'ready') up = true;
+        onMsg(e.data);
+      };
+      w.onerror = () => {
+        if (up) return;
+        w.terminate();
+        this.#fallbackToMain();
+      };
+      for (const [m, t] of queue.splice(0)) w.postMessage(m, t ?? []);
+    }, (err) => {
+      if (dead) return;
+      if (err?.name !== 'GtError') {
+        this.#fallbackToMain();
+        return;
+      }
+      this.#teardownEngine();
+      this.#lc.dispatch({ type: 'fail', runId: this.#lc.state.runId, error: err });
+    });
   }
 
   /** The worker failed after the canvas was handed over: new canvas, engine on the main thread. */
@@ -679,6 +739,9 @@ export class GameTerm extends HTMLElement {
       case 'bell':
         if (this.#runLive(m.runId)) this.dispatchEvent(new CustomEvent('gt-bell', { bubbles: true, composed: true }));
         break;
+      case 'dbg':
+        this.#dbg?.engine(m);
+        break;
       case 'rows':
         this.#els.sr.textContent = m.rows.map((r, i) => `row ${i + 1}: ${r}`).join('\n');
         break;
@@ -705,6 +768,7 @@ export class GameTerm extends HTMLElement {
   #onSize(m) {
     const prev = this.#grid;
     this.#size = { ...m.size, cols: m.cols, rows: m.rows, tooSmall: m.tooSmall };
+    this.#kind = m.kind;
     this.#grid = { cols: m.cols, rows: m.rows };
     const c = this.#els.canvas;
     c.style.width = `${m.size.cssWidth}px`;
@@ -762,6 +826,7 @@ export class GameTerm extends HTMLElement {
     const runId = run.runId;
     switch (m.t) {
       case 'started':
+        this.#wasiMode = typeof m.mode === 'string' ? m.mode.slice(0, 16) : null;
         this.#lc.dispatch({ type: 'started', runId });
         break;
       case 'stderr':
@@ -814,13 +879,19 @@ export class GameTerm extends HTMLElement {
       return;
     }
     if ((e.key === 'Control' || e.key === 'Meta') && this.#lastCell) this.#linkHover(this.#lastCell);
-    if (this.#input.keydown(e)) e.preventDefault();
+    const t0 = this.#dbg ? performance.now() : 0;
+    const used = this.#input.keydown(e);
+    this.#dbg?.key(e, performance.now() - t0, used);
+    if (used) e.preventDefault();
   }
 
   #onKeyup(e) {
     if (this.state !== 'running') return;
     if (e.key === 'Control' || e.key === 'Meta') this.#linkHover(null);
-    if (this.#input.keyup(e)) e.preventDefault();
+    const t0 = this.#dbg ? performance.now() : 0;
+    const used = this.#input.keyup(e);
+    this.#dbg?.task(performance.now() - t0);
+    if (used) e.preventDefault();
   }
 
   #onFocus(on) {

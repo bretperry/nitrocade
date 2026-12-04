@@ -13,6 +13,10 @@
 // Out (engine → host) through post(msg):
 //   ready; size {size, cols, rows, fontPx, kind, tooSmall}; mode {runId, seq, modes};
 //   title {runId, title}; bell {runId}; frame {frames}; rows {rows}; link {url}; error {message}
+// With init.debug (the page has ?gt-debug) the engine also posts {t: 'dbg', frames, frameMs, bytes, ticks, echoes,
+// firstApplied, firstDrawn} after each frame: the timing facts the overlay and e2e/perf.spec.mjs read (src/host/debug.mjs).
+// "late" in an echo is the engine's own deferral: rAF callbacks that ran between the output being applied and the
+// frame that drew it, beyond the next one. It is not a missed vsync, and says nothing about the compositor or display.
 // Title, bell, and the mode mirror leave once per frame (latest wins, at most one bell), so a
 // program looping them can't flood the host's main thread. Output past the screen is acked to the
 // program once applied (src/runner/js.mjs OUT_MAX_PENDING_BYTES), and each frame a reactor WASI
@@ -60,6 +64,8 @@ export function createEngine({ post, raf = (f) => requestAnimationFrame(f), now 
   let srLast = '';
   let srAt = -Infinity;
   let link = null;
+  let dbg = null; // debug facts when init.debug: see src/host/debug.mjs
+  const epoch = () => performance.timeOrigin + now();
 
   const schedule = () => {
     if (scheduled || destroyed || !r) return;
@@ -162,9 +168,35 @@ export function createEngine({ post, raf = (f) => requestAnimationFrame(f), now 
     }
   }
 
+  // Debug: each latency-probe echo in applied output ("#<seq> <hex> <t>", demos/latency-probe.mjs) is noted with the
+  // time it reached the screen and the rAF count then; the frame that draws it closes the note.
+  function noteApplied(data) {
+    const at = epoch();
+    dbg.bytes += data.length;
+    let text = '';
+    for (let i = 0, n = Math.min(data.length, 4096); i < n; i++) text += String.fromCharCode(data[i]);
+    // The frame that draws the program's first visible output (not just escape sequences) ends the load budget's clock.
+    if (!dbg.firstApplied && /[ -~]/.test(text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''))) dbg.firstApplied = at;
+    if (data.length > 4096) return;
+    for (const m of text.matchAll(/#(\d+) ([0-9a-f]+) [\d.]+/g)) dbg.pending.push({ seq: Number(m[1]), hex: m[2], applied: at, tick: dbg.ticks });
+  }
+
+  function noteFrame(drew, ms) {
+    const at = epoch();
+    let echoes = [];
+    if (drew) {
+      dbg.frames++;
+      dbg.frameMs = ms;
+      if (dbg.firstApplied && !dbg.firstDrawn) dbg.firstDrawn = at;
+      echoes = dbg.pending.splice(0).map((p) => ({ seq: p.seq, hex: p.hex, applied: p.applied, drawn: at, late: dbg.ticks - (p.tick + 1) }));
+    }
+    post({ t: 'dbg', frames: dbg.frames, frameMs: dbg.frameMs, bytes: dbg.bytes, ticks: dbg.ticks, echoes, firstApplied: dbg.firstApplied, firstDrawn: dbg.firstDrawn });
+  }
+
   function frame(t) {
     scheduled = false;
     if (destroyed) return;
+    if (dbg) dbg.ticks++;
     try {
       if (layout) applyLayout();
       if (sizeChanged) {
@@ -175,7 +207,10 @@ export function createEngine({ post, raf = (f) => requestAnimationFrame(f), now 
         if (lastTick) run.replies.postMessage({ t: 'tick', dt: Math.min(t - lastTick, TICK_DT_MAX_MS) });
         lastTick = t;
       }
-      if (screen && r.draw(screen, t)) post({ t: 'frame', frames: ++frames });
+      const t0 = dbg ? now() : 0;
+      const drew = screen && r.draw(screen, t);
+      if (drew) post({ t: 'frame', frames: ++frames });
+      if (dbg) noteFrame(drew, now() - t0);
       flush();
       if (srOn && t - srAt >= SR_MIRROR_MS) {
         srAt = t;
@@ -207,12 +242,14 @@ export function createEngine({ post, raf = (f) => requestAnimationFrame(f), now 
     bell = false;
     lastTick = 0;
     run = { runId: m.runId, output: m.output, replies: m.replies, ticks: !!m.ticks };
+    if (dbg) Object.assign(dbg, { pending: [], firstApplied: 0, firstDrawn: 0 });
     const mine = run;
     mine.output.onmessage = (e) => {
       const d = e.data;
       // A message from another run (an earlier worker still draining) is dropped, ack and all.
       if (run !== mine || !d || d.t !== 'out' || d.runId !== mine.runId || !(d.data instanceof Uint8Array)) return;
       screen.write(d.data);
+      if (dbg) noteApplied(d.data);
       mine.replies.postMessage({ t: 'ack', n: d.data.length });
       schedule();
     };
@@ -238,6 +275,7 @@ export function createEngine({ post, raf = (f) => requestAnimationFrame(f), now 
       case 'init':
         canvas = m.canvas;
         o = { version: '0.0.0', theme: 'crisp', focused: false, reducedMotion: false, prefer: 'auto', fontFamily: FONT_FAMILY, ...m };
+        if (o.debug) dbg = { ticks: 0, pending: [], frames: 0, frameMs: 0, bytes: 0, firstApplied: 0, firstDrawn: 0 };
         post({ t: 'ready' });
         break;
       case 'layout':

@@ -4,6 +4,7 @@
 // the program's view of its own requests. Origins: the page, "evil" (port + 1), "other" (port + 2).
 
 import { test, expect } from '@playwright/test';
+import { DIST, PLAY_PATH, SANDBOX_PATH } from './dist.mjs';
 
 const PORT = Number(process.env.E2E_PORT || 4317);
 const PAGE_O = `http://127.0.0.1:${PORT}`;
@@ -261,7 +262,7 @@ test.describe('handshake', () => {
 test.describe('sandbox.html outside its frame', () => {
   const run = (origin, mode) => async ({ page, request }, info) => {
     const id = uid(info);
-    const target = `${PAGE_O}/src/host/sandbox.html`;
+    const target = `${PAGE_O}${SANDBOX_PATH}`;
     await page.goto(`${origin}/e2e/fixtures/isolation/attacker.html?mode=${mode}&target=${encodeURIComponent(target)}&cfg=${encodeURIComponent(JSON.stringify({ id, evil: EVIL }))}`);
     await page.waitForTimeout(3500 + SETTLE_MS);
     const got = await page.evaluate(() => window.got);
@@ -358,7 +359,7 @@ test.describe('hostile program: terminal channels to the page', () => {
 test.describe('play.html', () => {
   const play = async (page, hash, { allow } = {}) => {
     if (allow !== undefined) {
-      await page.route('**/play.html', async (route) => {
+      await page.route(`**${PLAY_PATH}`, async (route) => {
         const res = await route.fetch();
         const body = (await res.text()).replace(/<meta name="nitrocade-allow" content="[^"]*">/, `<meta name="nitrocade-allow" content="${allow}">`);
         await route.fulfill({ response: res, body });
@@ -369,13 +370,14 @@ test.describe('play.html', () => {
       document.addEventListener('gt-title', (e) => window.titles.push(e.detail.title));
     });
     await page.goto('about:blank');
-    await page.goto(`/play.html#${hash}`);
+    await page.goto(`${PLAY_PATH}#${hash}`);
     await page.waitForFunction(() => document.querySelector('game-term'));
     // play.html waits for a click (autoplay=click), except for a src it won't run: that errors at once.
     await page.evaluate(() => document.querySelector('game-term').state === 'idle' && document.querySelector('game-term').start());
     await settled(page);
   };
-  const src = (s) => `src=${encodeURIComponent(s)}`;
+  // A site-relative path, so it means the same from /play.html and /dist/play.html.
+  const src = (s) => `src=${encodeURIComponent(/^(?:[a-z]+:|\/)/i.test(s) ? s : `/${s}`)}`;
 
   test('a same-origin src plays, sandboxed, with the program title shown prefixed in play.html\'s own UI', async ({ page }) => {
     await play(page, src('e2e/fixtures/js/keylog.mjs'));
@@ -472,7 +474,7 @@ test.describe('chunks: integrity and exact version', () => {
   });
 
   test('a runner chunk with altered bytes refuses to load (JS runner)', async ({ page }) => {
-    await tamper(page, '**/src/runner/js.mjs');
+    await tamper(page, '**/runner/js.mjs');
     await openHost(page, { src: '../js/keylog.mjs' });
     await settled(page);
     const s = await state(page);
@@ -482,7 +484,7 @@ test.describe('chunks: integrity and exact version', () => {
   });
 
   test('a runner chunk with altered bytes refuses to load (WASI runner)', async ({ page }) => {
-    await tamper(page, '**/src/runner/wasi.mjs');
+    await tamper(page, '**/runner/wasi.mjs');
     await openHost(page, { src: '../wasi/reactor.wasm' });
     await settled(page);
     const s = await state(page);
@@ -491,13 +493,44 @@ test.describe('chunks: integrity and exact version', () => {
   });
 
   test('loaded from a @1 range, every chunk, worker, and sandbox.html comes from the exact version', async ({ page, request }) => {
-    await page.goto('/e2e/fixtures/isolation/cdn.html');
+    await page.goto(`/e2e/fixtures/isolation/cdn.html${DIST ? '?dist=1' : ''}`);
     await page.waitForFunction(() => window.done, null, { timeout: 30000 });
     expect(await page.evaluate(() => window.done)).toEqual(['running', 'running']);
     const log = await (await request.get(`${PAGE_O}/__cdn`)).json();
-    const at = (v, p) => log.includes(`/cdn/nitrocade@${v}/src/${p}`);
-    for (const p of ['host/sandbox.html', 'host/term-worker.mjs', 'runner/js.mjs', 'runner/wasi.mjs']) expect(at('0.0.0', p), p).toBe(true);
-    // runner/js.mjs and knobs.mjs also sit in the entry's own static graph (one file after Phase 8a's build), so only these are chunk-only.
-    for (const p of ['host/sandbox.html', 'host/term-worker.mjs', 'runner/wasi.mjs']) expect(at('1', p), p).toBe(false);
+    const root = DIST ? 'dist' : 'src';
+    const at = (v, p) => log.includes(`/cdn/nitrocade@${v}/${root}/${p}`);
+    const sandbox = DIST ? 'sandbox.html' : 'host/sandbox.html';
+    const worker = DIST ? 'term-worker.js' : 'host/term-worker.mjs';
+    for (const p of [sandbox, worker, 'runner/js.mjs', 'runner/wasi.mjs']) expect(at('1.0.0', p), p).toBe(true);
+    // Unbuilt, runner/js.mjs and knobs.mjs also sit in the entry's own static graph, so only these are chunk-only.
+    for (const p of [sandbox, worker, 'runner/wasi.mjs']) expect(at('1', p), p).toBe(false);
+  });
+
+  test('a term worker with one swapped byte is refused: GT_LOAD_FAILED, never run (built entry)', async ({ page }) => {
+    test.skip(!DIST, 'the term worker is hash-checked only in the built entry (E2E_DIST=1)');
+    await page.route('**/term-worker.js', async (route) => {
+      const res = await route.fetch();
+      const body = Buffer.from(await res.body());
+      body[body.length >> 1] ^= 1;
+      await route.fulfill({ response: res, body });
+    });
+    await openHost(page, { src: '../js/keylog.mjs' });
+    await settled(page);
+    const s = await state(page);
+    expect(s.state).toBe('error');
+    expect(s.error.code).toBe('GT_LOAD_FAILED');
+    expect(s.error.why).toMatch(/integrity/);
+  });
+
+  test('the built term worker is fetched at the exact version and the page draws with it', async ({ page }) => {
+    test.skip(!DIST, 'built entry only (E2E_DIST=1)');
+    const seen = [];
+    page.on('request', (r) => { if (/term-worker/.test(r.url())) seen.push(r.url()); });
+    await openHost(page, { src: '../js/keylog.mjs' });
+    await settled(page);
+    expect((await state(page)).state).toBe('running');
+    expect(seen.length).toBe(1);
+    expect(seen[0]).toMatch(/\/dist\/term-worker\.js$/);
+    expect(await page.evaluate(() => document.querySelector('game-term').getAttribute('data-render'))).toBe('worker');
   });
 });

@@ -28,11 +28,8 @@
   // `trusted`): the game always runs in the sandbox with no network. Only sources on the allowlist above
   // run (docs/plans/game-term.md → Abuse, hostile link sharer). The game's own title (OSC 0/2) is shown
   // here only after the file name, so a game can't pass itself off as this page.
-  import './src/host/game-term.mjs';
-  import { SRC_POLICY } from './src/host/element.mjs';
-  import { allowedBy, checkPlaySrc, parseAllow } from './src/host/url-policy.mjs';
-  import { fileName } from './src/host/loader.mjs';
-  import { cleanTitle } from './src/core/screen.mjs';
+  import { __internal } from './src/host/game-term.mjs'; // not public API: what this page needs from the one copy of the modules
+  const { SRC_POLICY, allowedBy, checkPlaySrc, cleanTitle, fileName, parseAllow } = __internal;
 
   const TITLE_MAX = 80;
   const policy = parseAllow(document.querySelector('meta[name="nitrocade-allow"]')?.content ?? '', location.href);

@@ -26,7 +26,7 @@ function cspError(e, what) {
  * @param {object} o
  * @param {'sandbox' | 'direct'} o.mode
  * @param {string} o.sandboxUrl absolute URL of sandbox.html
- * @param {string} o.workerSource the program worker's classic script text (runner/js.mjs workerSource())
+ * @param {string} o.workerSource the program worker's classic script text (runner/worker-source.mjs workerSource())
  * @param {object} o.init the worker's init message (ports inside); o.transfer lists what to transfer
  * @param {any[]} o.transfer
  * @param {string[]} o.net connect-src origins for the jail ([] = none)
@@ -54,6 +54,27 @@ export function sandboxBlock(blocked, sandboxUrl) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The term worker, from verified text: the script is fetched with its baked SRI hash (a mismatch, or any fetch
+ * failure, rejects with a GtError, GT_LOAD_FAILED), then a classic blob worker is made from exactly those bytes.
+ * A worker the page's CSP refuses throws a plain error (the caller falls back to the main thread).
+ * @param {string} url dist/term-worker.js, at the exact version
+ * @param {string} integrity its sha384 hash
+ * @returns {Promise<Worker>}
+ */
+export async function spawnTermWorker(url, integrity) {
+  let text;
+  try {
+    const res = await fetch(url, { integrity, credentials: 'omit' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    text = await res.text();
+  } catch {
+    throw gtError('GT_LOAD_FAILED', "Couldn't start the game", 'term-worker.js failed its integrity check (its bytes are not the ones this version was built with), or could not be fetched.',
+      'reload the page; if it keeps happening, pin an exact nitrocade version.');
+  }
+  return new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
 }
 
 function listenViolations(doc, onViolation) {

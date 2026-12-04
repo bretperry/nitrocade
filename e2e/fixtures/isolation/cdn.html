@@ -6,7 +6,7 @@
      version each chunk, worker, and sandbox.html was asked for. window.done = both states. -->
 <div id="mount"></div>
 <script type="module">
-  await import('/cdn/nitrocade@1/src/host/game-term.mjs');
+  await import(`/cdn/nitrocade@1/${location.search.includes('dist') ? 'dist/game-term.js' : 'src/host/game-term.mjs'}`);
   const els = ['/e2e/fixtures/js/keylog.mjs', '/e2e/fixtures/wasi/reactor.wasm'].map((src) => {
     const el = document.createElement('game-term');
     el.setAttribute('src', src);
